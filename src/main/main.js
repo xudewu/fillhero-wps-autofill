@@ -4,8 +4,8 @@ const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu } = requir
 const path = require('path');
 const fs = require('fs');
 const { Store, createCipher } = require('./store');
-const { WpsClient, makeError } = require('./wps');
-const { AuthManager } = require('./oauth');
+const { WpsClient, makeError, parseWebhook } = require('./wps');
+const { AIRSCRIPT_SOURCE } = require('../shared/airscript');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
 const { autoUpdater } = require('electron-updater');
@@ -16,7 +16,6 @@ const isDev = !app.isPackaged;
 let mainWindow = null;
 let store = null;
 let wps = null;
-let authManager = null;
 let fillService = null;
 let updater = null;
 
@@ -82,98 +81,45 @@ function registerIpc() {
   handle('app:getState', async () => getPublicState());
 
   handle('settings:save', async (payload) => {
-    const before = store.getSettingsInternal();
     const patch = {};
-    for (const key of ['appId', 'appSecret', 'redirectUri', 'scopes', 'apiBase']) {
-      if (typeof payload[key] === 'string') patch[key] = payload[key];
+    if (typeof payload.webhookUrl === 'string') {
+      const webhookUrl = payload.webhookUrl.trim();
+      if (webhookUrl && !parseWebhook(webhookUrl)) {
+        throw makeError('config', 'webhook 链接格式不正确，请从脚本编辑器侧边栏「更多 → 复制链接」重新复制完整链接。');
+      }
+      patch.webhookUrl = webhookUrl;
     }
-    if (payload.clearAppSecret === true) patch.clearAppSecret = true;
-
-    if (patch.redirectUri !== undefined) {
+    if (typeof payload.apiBase === 'string') {
+      const apiBase = payload.apiBase.trim();
       let u;
       try {
-        u = new URL(patch.redirectUri);
+        u = new URL(apiBase || 'https://www.kdocs.cn');
       } catch (_) {
-        throw makeError('config', '回调地址格式不正确，请填写完整地址，例如 http://127.0.0.1:53682/callback');
-      }
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-        throw makeError('config', '回调地址必须以 http:// 或 https:// 开头。');
-      }
-    }
-    if (patch.apiBase !== undefined) {
-      let u;
-      try {
-        u = new URL(patch.apiBase);
-      } catch (_) {
-        throw makeError('config', '接口地址格式不正确，默认应填写 https://openapi.wps.cn');
+        throw makeError('config', '接口地址格式不正确，默认应填写 https://www.kdocs.cn');
       }
       if (u.protocol !== 'https:' && u.protocol !== 'http:') {
         throw makeError('config', '接口地址必须以 https:// 开头。');
       }
+      patch.apiBase = apiBase || 'https://www.kdocs.cn';
     }
-    if (patch.scopes !== undefined) {
-      const scopes = patch.scopes.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-      if (!scopes.length) throw makeError('config', '权限范围不能为空，至少需要 kso.sheets.readwrite。');
-      patch.scopes = scopes.join(',');
-    }
+    if (typeof payload.scriptToken === 'string') patch.scriptToken = payload.scriptToken;
+    if (payload.clearScriptToken === true) patch.clearScriptToken = true;
+    if (typeof payload.autoCheckUpdates === 'boolean') patch.autoCheckUpdates = payload.autoCheckUpdates;
 
     store.updateSettings(patch);
-    const after = store.getSettingsInternal();
-    if (before.redirectUri !== after.redirectUri || before.appId !== after.appId || before.apiBase !== after.apiBase) {
-      authManager.cancel('配置已变更，请重新授权');
-    }
     return getPublicState();
   });
 
   handle('settings:clearAuth', async () => {
-    authManager.cancel('已解除授权');
-    store.clearAuth();
+    store.updateSettings({ clearScriptToken: true, webhookUrl: '' });
     return getPublicState();
   });
 
-  handle('auth:begin', async () => {
-    const info = await authManager.begin();
-    return { info, state: getPublicState() };
-  });
-
-  handle('auth:wait', async () => {
-    const auth = await authManager.wait();
-    return { auth, state: getPublicState() };
-  });
-
-  handle('auth:start', async () => {
-    const auth = await authManager.start();
-    return { auth, state: getPublicState() };
-  });
-
-  handle('auth:submitCallback', async (payload) => {
-    const auth = await authManager.submitCallback(payload.url);
-    return { auth, state: getPublicState() };
-  });
-
-  handle('auth:cancel', async () => {
-    authManager.cancel();
-    return true;
-  });
+  handle('settings:getScript', async () => ({ source: AIRSCRIPT_SOURCE }));
 
   handle('auth:test', async () => {
     const result = await fillService.testConnection();
     return { result, state: getPublicState() };
-  });
-
-  handle('auth:setManualToken', async (payload) => {
-    const token = String(payload.token || '').trim();
-    if (token.length < 10) throw makeError('config', 'Access Token 看起来不完整，请粘贴完整的 token。');
-    store.setManualToken(token);
-    store.addHistory({
-      type: 'auth',
-      status: 'success',
-      schemeId: '',
-      schemeName: 'WPS 授权',
-      summary: '手动填写 Access Token',
-      detail: '有效期约 2 小时',
-    });
-    return getPublicState();
   });
 
   handle('scheme:analyze', async (payload) => analyzeScheme(wps, payload));
@@ -415,7 +361,6 @@ function createWindow() {
   }
   mainWindow.on('closed', () => {
     mainWindow = null;
-    if (authManager) authManager.cancel('窗口已关闭');
   });
 }
 
@@ -425,11 +370,6 @@ function bootstrap() {
   const cipher = createCipher(safeStorage);
   store = new Store({ dir: userDataDir, cipher });
   wps = new WpsClient({ store });
-  authManager = new AuthManager({
-    store,
-    wps,
-    openExternal: (url) => shell.openExternal(url),
-  });
   fillService = new FillService({ wps, store });
   updater = new UpdateManager({
     app,
@@ -445,7 +385,8 @@ function bootstrap() {
   updater.init();
 }
 
-const gotLock = app.requestSingleInstanceLock();
+const isScreenshotPass = !!process.env.FILLHERO_SHOT_DIR;
+const gotLock = isScreenshotPass ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {

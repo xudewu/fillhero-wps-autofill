@@ -38,6 +38,7 @@ const ICONS = {
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
   bolt: '<path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/>',
+  code: '<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M13.5 4l-3 16"/>',
 };
 
 function icon(name, cls = '') {
@@ -134,8 +135,8 @@ function hostOf(url) {
 const state = {
   view: 'dashboard',
   app: { version: '1.0.0', today: '' },
-  settings: { appId: '', redirectUri: '', scopes: '', apiBase: '', hasAppSecret: false },
-  auth: { authorized: false, hasAccessToken: false, hasRefreshToken: false, expiresAt: 0, refreshExpiresAt: 0, authorizedAt: 0, accessExpired: false },
+  settings: { webhookUrl: '', apiBase: 'https://www.kdocs.cn', hasScriptToken: false },
+  auth: { authorized: false },
   schemes: [],
   history: [],
   update: null,
@@ -161,14 +162,14 @@ const state = {
     errorKind: '',
   },
 
-  settingsDraft: { appId: '', appSecret: '', redirectUri: '', scopes: '', apiBase: '', manualToken: '' },
+  settingsDraft: { webhookUrl: '', scriptToken: '', apiBase: 'https://www.kdocs.cn' },
   settingsDirty: false,
   showSecret: false,
   settingsSaving: false,
-  authStarting: false,
   testing: false,
   testResult: null,
-  authModal: null,
+  airscriptSource: '',
+  scriptModal: null,
   modal: null,
   historyFilter: 'all',
 };
@@ -220,12 +221,9 @@ async function refreshServerState() {
 function syncSettingsDraft() {
   const s = state.settings;
   state.settingsDraft = {
-    appId: s.appId || '',
-    appSecret: '',
-    redirectUri: s.redirectUri || 'http://127.0.0.1:53682/callback',
-    scopes: s.scopes || 'kso.sheets.readwrite,kso.file_link.readwrite',
-    apiBase: s.apiBase || 'https://openapi.wps.cn',
-    manualToken: '',
+    webhookUrl: s.webhookUrl || '',
+    scriptToken: '',
+    apiBase: s.apiBase || 'https://www.kdocs.cn',
   };
   state.settingsDirty = false;
 }
@@ -277,23 +275,25 @@ function syncDraftSnapshotFields(draft) {
  * 渲染：侧栏 / 顶栏
  * ============================================================ */
 
+function isConnected() {
+  return !!(state.settings && state.settings.webhookUrl && state.settings.hasScriptToken);
+}
+
 function renderSidebar() {
   document.querySelectorAll('#nav .nav-item').forEach((el) => {
     el.classList.toggle('active', el.dataset.view === state.view);
   });
-  const auth = state.auth;
+  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
   const dot = document.getElementById('status-dot');
   const title = document.getElementById('status-title');
   const sub = document.getElementById('status-sub');
-  dot.classList.toggle('on', !!auth.authorized);
-  if (auth.authorized) {
-    title.textContent = 'WPS 已连接';
-    if (auth.accessExpired && auth.hasRefreshToken) sub.textContent = '凭证将自动刷新';
-    else if (auth.expiresAt) sub.textContent = `凭证有效至 ${fmtDate(auth.expiresAt)}`;
-    else sub.textContent = '已授权';
+  dot.classList.toggle('on', ready);
+  if (ready) {
+    title.textContent = '金山文档已配置';
+    sub.textContent = 'AirScript 桥接已就绪';
   } else {
-    title.textContent = 'WPS 未连接';
-    sub.textContent = '点击完成配置与授权';
+    title.textContent = '尚未连接金山文档';
+    sub.textContent = '点击配置 AirScript 脚本';
   }
   const upd = state.update;
   document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.1.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
@@ -304,7 +304,7 @@ const VIEW_META = {
   schemes: { title: '填表方案', sub: '一个方案对应一张在线表格：设置要填的行，之后就能反复生成模板、导入回填。' },
   workbench: { title: '模板与回填', sub: '生成模板 → 填写数据 → 导入预览 → 一键写入，日期会自动对应到在线表格的列。' },
   history: { title: '执行记录', sub: '查看模板生成、数据回填和授权操作的历史记录。' },
-  settings: { title: 'WPS 配置', sub: '配置 WPS 开放平台应用凭证并完成账号授权，凭证只保存在本机。' },
+  settings: { title: 'WPS 配置', sub: '配置个人金山文档的 AirScript 脚本与令牌，一次配置即可长期使用，凭证只保存在本机。' },
   help: { title: '使用帮助', sub: '几分钟了解完整流程、模板规则和常见问题。' },
 };
 
@@ -405,8 +405,8 @@ function handleUpdateStatus(st) {
 
 function renderTopbar() {
   const meta = VIEW_META[state.view] || VIEW_META.dashboard;
-  const auth = state.auth;
-  let actions = updateBadge() + `<button class="btn btn-ghost btn-sm" data-action="goto" data-view="settings"><span class="status-dot ${auth.authorized ? 'on' : ''}" style="width:8px;height:8px;box-shadow:none;background:${auth.authorized ? '#0fa97f' : '#e6a23c'}"></span>${auth.authorized ? 'WPS 已连接' : 'WPS 未连接'}</button>`;
+  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
+  let actions = updateBadge() + `<button class="btn btn-ghost btn-sm" data-action="goto" data-view="settings"><span class="status-dot ${ready ? 'on' : ''}" style="width:8px;height:8px;box-shadow:none;background:${ready ? '#0fa97f' : '#e6a23c'}"></span>${ready ? '金山文档已配置' : '待配置连接'}</button>`;
   if (state.view === 'dashboard' || state.view === 'schemes') {
     actions += `<button class="btn btn-primary" data-action="new-scheme">${icon('plus')}新建方案</button>`;
   } else if (state.view === 'workbench') {
@@ -414,7 +414,7 @@ function renderTopbar() {
   } else if (state.view === 'history' && state.history.length) {
     actions += `<button class="btn btn-ghost" data-action="clear-history">${icon('trash')}清空记录</button>`;
   } else if (state.view === 'help') {
-    actions += `<button class="btn btn-ghost" data-action="open-wps-open">${icon('external')}WPS 开放平台</button>`;
+    actions += `<button class="btn btn-ghost" data-action="goto" data-view="settings">${icon('key')}配置连接</button>`;
   }
   document.getElementById('topbar').innerHTML = `
     <div>
@@ -429,7 +429,7 @@ function renderTopbar() {
  * ============================================================ */
 
 function renderDashboard() {
-  const auth = state.auth;
+  const ready = isConnected();
   const today = state.app.today || fmtDate(Date.now());
   const schemes = state.schemes;
   const writeHistory = state.history.filter((h) => h.type === 'write' && h.status === 'success');
@@ -474,9 +474,9 @@ function renderDashboard() {
          <button class="btn btn-primary" data-action="new-scheme">${icon('plus')}新建第一个方案</button>
        </div>`;
 
-  const tipHtml = auth.authorized
-    ? `<div class="mini-tip"><strong>WPS 已连接。</strong>访问凭证到期会自动刷新；如果 365 天内没有使用刷新凭证，需要回到「WPS 配置」重新授权一次。</div>`
-    : `<div class="mini-tip"><strong>还差一步：连接 WPS。</strong>生成模板不需要授权；导入预览和写入在线表格前，需要先到「WPS 配置」填写 AppID / AppSecret 并完成授权。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去配置 WPS →</button></div>`;
+  const tipHtml = ready
+    ? `<div class="mini-tip"><strong>个人金山文档已连接。</strong>通过 AirScript 脚本读写表格，一次配置即可长期使用；如需更换令牌，回到「WPS 配置」修改即可。</div>`
+    : `<div class="mini-tip"><strong>还差一步：连接个人金山文档。</strong>生成模板不需要连接；导入预览和写入在线表格前，需要先到「WPS 配置」配置 AirScript。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去配置连接 →</button></div>`;
 
   const lastWriteText = lastWrite ? fmtRelative(lastWrite.time) : '—';
   const lastWriteHint = lastWrite ? `${lastWrite.schemeName || ''} · ${lastWrite.summary || ''}` : '完成第一次回填后会显示在这里';
@@ -516,11 +516,11 @@ function renderDashboard() {
         </div>
       </div>
       <div class="stat-card">
-        <div class="stat-icon ${auth.authorized ? 'teal' : 'amber'}">${icon(auth.authorized ? 'shield' : 'key')}</div>
+        <div class="stat-icon ${ready ? 'teal' : 'amber'}">${icon(ready ? 'shield' : 'key')}</div>
         <div class="flex-1">
-          <div class="stat-label">WPS 授权</div>
-          <div class="stat-value" style="font-size:19px">${auth.authorized ? '已连接' : '未连接'}</div>
-          <div class="stat-hint">${auth.authorized ? (auth.expiresAt ? `访问凭证有效至 ${fmtDate(auth.expiresAt)}` : '授权有效') : '需要配置应用凭证并授权'}</div>
+          <div class="stat-label">文档连接</div>
+          <div class="stat-value" style="font-size:19px">${ready ? '已配置' : '未配置'}</div>
+          <div class="stat-hint">${ready ? 'AirScript 桥接已就绪' : '需要配置脚本与令牌'}</div>
         </div>
       </div>
       <div class="stat-card">
@@ -798,7 +798,7 @@ function renderWorkbench() {
   if (!scheme) return '';
   if (state.wb.schemeId !== scheme.id) state.wb.schemeId = scheme.id;
   const info = wbDateInfo(scheme);
-  const auth = state.auth;
+  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
   const wb = state.wb;
   const rows = enabledRowsOf(scheme).length;
   const dates = (scheme.dateColumns || []).length;
@@ -809,9 +809,9 @@ function renderWorkbench() {
     ? `<div class="banner success mt-14">${icon('checkCircle')}<div class="flex-1"><b>模板已生成：</b>${esc(wb.genResult.fileName)}<br>共 ${wb.genResult.totalRows} 行（${wb.genResult.days} 天 × ${wb.genResult.metrics} 个指标）。填好「数值」列后回到右侧导入。<br><button class="btn btn-link" style="padding-left:0" data-action="show-in-folder" data-path="${esc(wb.genResult.filePath)}">${icon('folder')}打开所在文件夹</button></div></div>`
     : '';
 
-  const dropContent = !auth.authorized
+  const dropContent = !ready
     ? `<div class="dz-icon">${icon('lock')}</div>
-       <div class="dz-title">先完成 WPS 授权，再导入模板</div>
+       <div class="dz-title">先配置 AirScript 连接，再导入模板</div>
        <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」。</div>`
     : wb.previewLoading
       ? `<div class="dz-icon"><span class="spinner lg"></span></div><div class="dz-title">正在读取在线表头并生成预览…</div><div class="dz-sub">正在核对日期对应的列和当前单元格内容</div>`
@@ -831,8 +831,8 @@ function renderWorkbench() {
       </div>
     </div>
 
-    ${!auth.authorized ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有连接 WPS：生成模板不受影响；导入预览和写入在线表格前，需要先完成授权。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去配置 WPS</button></div>` : ''}
-    ${auth.authorized && !dates ? `<div class="banner warn mt-14">${icon('alert')}<div>这个方案还没有识别到在线日期列。生成模板可以继续，但导入时可能无法匹配日期，建议先到「填表方案」点击「刷新工作表结构」。</div><button class="btn btn-ghost btn-sm" data-action="goto-scheme" data-id="${esc(scheme.id)}">去检查方案</button></div>` : ''}
+    ${!ready ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有配置个人金山文档连接：生成模板不受影响；导入预览和写入在线表格前，需要先配置 AirScript。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去配置连接</button></div>` : ''}
+    ${ready && !dates ? `<div class="banner warn mt-14">${icon('alert')}<div>这个方案还没有识别到在线日期列。生成模板可以继续，但导入时可能无法匹配日期，建议先到「填表方案」点击「刷新工作表结构」。</div><button class="btn btn-ghost btn-sm" data-action="goto-scheme" data-id="${esc(scheme.id)}">去检查方案</button></div>` : ''}
     ${!dates && !scheme.loadedAt ? `<div class="banner info mt-14">${icon('info')}<div>这个方案还没有解析过在线表格结构。如果已配置好表头与行，也可以直接生成模板；否则请先到「填表方案」解析链接。</div></div>` : ''}
 
     <div class="wb-grid">
@@ -866,7 +866,7 @@ function renderWorkbench() {
         <div class="wb-step green"><span class="num">2</span>导入填好的模板</div>
         <h3>上传数据，自动对应日期</h3>
         <p class="desc">在生成的模板里填好数值后上传。软件会读取在线表头，把每个日期映射到对应列，并列出即将写入的单元格。</p>
-        <div class="dropzone ${!auth.authorized ? 'locked' : ''} ${wb.previewLoading ? 'is-loading' : ''}" id="dropzone" data-action="${!auth.authorized ? 'goto' : 'pick-template'}" data-view="settings">
+        <div class="dropzone ${!ready ? 'locked' : ''} ${wb.previewLoading ? 'is-loading' : ''}" id="dropzone" data-action="${!ready ? 'goto' : 'pick-template'}" data-view="settings">
           ${dropContent}
         </div>
         <div class="mini-tip"><strong>日期怎么对应？</strong> 模板里的 2026-12-23 会匹配在线表头中的「12月23日」或「2026-12-23」；找不到对应列时会明确提示，不会乱填到其他列。</div>
@@ -1054,52 +1054,42 @@ function renderHistory() {
 function renderSettings() {
   const s = state.settings;
   const d = state.settingsDraft;
-  const auth = state.auth;
-  const hasCreds = !!(s.appId && s.hasAppSecret);
   const tr = state.testResult;
-  const encryptedNote = s.hasAppSecret
+  const ready = !!(s.webhookUrl && s.hasScriptToken);
+  const encryptedNote = s.hasScriptToken
     ? state.app.encryptionStrong
-      ? '密钥已使用系统级加密存储'
-      : '密钥已保存在本机配置文件（当前系统不支持强加密）'
-    : '尚未保存 AppSecret';
+      ? '脚本令牌已使用系统级加密存储'
+      : '脚本令牌已保存在本机配置文件（当前系统不支持强加密）'
+    : '尚未保存脚本令牌';
 
   return `
   <div class="page">
     <div class="settings-grid">
       <div class="settings-card card">
-        <h3>${icon('key')}WPS 开放平台应用配置</h3>
-        <p class="desc">在 WPS 开放平台创建一个应用，把 AppID 与 AppSecret 填到这里。凭证只保存在本机，并优先使用系统加密存储。</p>
+        <h3>${icon('key')}个人金山文档连接配置（AirScript）</h3>
+        <p class="desc">无需企业 WPS、无需开放平台应用。只需在金山文档的 AirScript 里放一次脚本，把 webhook 链接与脚本令牌填到这里即可。令牌只保存在本机。</p>
         <div class="form-grid">
           <div class="field span-2">
-            <label>AppID（Client ID）</label>
-            <input type="text" class="input mono" data-bind="settingsDraft.appId" value="${esc(d.appId)}" placeholder="例如 AK2024xxxxxxxx" spellcheck="false" autocomplete="off">
+            <label>脚本 Webhook 链接</label>
+            <input type="text" class="input mono" data-bind="settingsDraft.webhookUrl" value="${esc(d.webhookUrl)}" placeholder="https://www.kdocs.cn/api/v3/ide/file/.../script/.../sync_task" spellcheck="false" autocomplete="off">
+            <div class="help">在 AirScript 脚本编辑器左侧脚本列表的「更多」菜单里点「复制链接」，把完整链接粘贴到这里。</div>
           </div>
           <div class="field span-2">
-            <label>AppSecret（AppKey）</label>
+            <label>脚本令牌（AirScript-Token）</label>
             <div class="secret-wrap">
-              <input type="${state.showSecret ? 'text' : 'password'}" class="input mono" data-bind="settingsDraft.appSecret" value="${esc(d.appSecret)}" placeholder="${s.hasAppSecret ? '已保存，留空表示不修改' : '粘贴应用密钥 AppSecret'}" autocomplete="new-password" spellcheck="false">
+              <input type="${state.showSecret ? 'text' : 'password'}" class="input mono" data-bind="settingsDraft.scriptToken" value="${esc(d.scriptToken)}" placeholder="${s.hasScriptToken ? '已保存，留空表示不修改' : '粘贴脚本令牌 APIToken'}" autocomplete="new-password" spellcheck="false">
               <button class="secret-toggle" data-action="toggle-secret" title="${state.showSecret ? '隐藏' : '显示'}">${icon(state.showSecret ? 'eyeOff' : 'eye')}</button>
             </div>
-            <div class="help">${s.hasAppSecret ? '已加密保存。如需更换，直接输入新的 AppSecret 后保存；留空则保持不变。' : 'AppSecret 只在保存时提交给本机主进程，不会显示在界面上。'}</div>
-          </div>
-          <div class="field span-2">
-            <label>授权回调地址</label>
-            <input type="text" class="input mono" data-bind="settingsDraft.redirectUri" value="${esc(d.redirectUri)}" placeholder="http://127.0.0.1:53682/callback" spellcheck="false" autocomplete="off">
-            <div class="help">必须与 WPS 开发者后台配置的「用户授权回调地址」完全一致。默认使用本机 127.0.0.1 回调，授权完成后自动接收 code；如果端口被占用，可在两边同时改成其他端口。</div>
-          </div>
-          <div class="field span-2">
-            <label>权限范围（Scope）</label>
-            <input type="text" class="input mono" data-bind="settingsDraft.scopes" value="${esc(d.scopes)}" spellcheck="false" autocomplete="off">
-            <div class="help">传统表格读写：<span class="code-chip">kso.sheets.readwrite</span>；解析分享链接：<span class="code-chip">kso.file_link.readwrite</span>（可选，直接填写文件 ID 时不需要）。多个用英文逗号分隔，且需在开发者后台申请开通。</div>
+            <div class="help">${s.hasScriptToken ? '已加密保存。如需更换，直接输入新令牌后保存；留空则保持不变。' : '在 AirScript 编辑器工具栏点击「脚本令牌」生成并复制，只保存在本机。'}</div>
           </div>
         </div>
         <details class="advanced-box">
           <summary>高级选项</summary>
           <div class="advanced-body">
             <div class="field">
-              <label>开放平台接口地址</label>
-              <input type="text" class="input mono" data-bind="settingsDraft.apiBase" value="${esc(d.apiBase)}" placeholder="https://openapi.wps.cn" spellcheck="false">
-              <div class="help">默认 https://openapi.wps.cn，通常不需要修改。</div>
+              <label>接口主机地址</label>
+              <input type="text" class="input mono" data-bind="settingsDraft.apiBase" value="${esc(d.apiBase)}" placeholder="https://www.kdocs.cn" spellcheck="false">
+              <div class="help">默认 https://www.kdocs.cn，通常不需要修改。</div>
             </div>
           </div>
         </details>
@@ -1111,45 +1101,23 @@ function renderSettings() {
 
       <div>
         <div class="auth-card card">
-          <h3>${icon('shield')}账号授权</h3>
-          <p class="desc">保存应用凭证后点击「授权登录」，在浏览器里用有目标表格权限的 WPS 账号同意授权。</p>
-          <div class="auth-status-box ${auth.authorized ? '' : 'off'}">
-            <div class="auth-ring">${icon(auth.authorized ? 'shield' : 'alert')}</div>
+          <h3>${icon('shield')}连接状态</h3>
+          <p class="desc">配置 webhook 链接与脚本令牌后，点「测试连接」验证是否能读写你的个人在线表格。</p>
+          <div class="auth-status-box ${ready ? '' : 'off'}">
+            <div class="auth-ring">${icon(ready ? 'shield' : 'alert')}</div>
             <div class="auth-status-text">
-              <h4>${auth.authorized ? 'WPS 账号已连接' : '尚未连接 WPS 账号'}</h4>
-              <p>${auth.authorized
-                ? auth.hasRefreshToken
-                  ? `访问凭证会自动刷新；刷新凭证有效期至 ${esc(fmtDate(auth.refreshExpiresAt))}，到期后需重新授权。`
-                  : '当前为手动 Access Token，约 2 小时后失效；建议使用「授权登录」获得自动刷新能力。'
-                : hasCreds
-                  ? '应用凭证已保存，点击下方「授权登录」完成连接。'
-                  : '请先填写左侧 AppID 与 AppSecret 并保存，然后才能授权登录。'}</p>
+              <h4>${ready ? 'AirScript 已配置' : '尚未配置 AirScript'}</h4>
+              <p>${ready
+                ? 'webhook 链接与脚本令牌都已保存，点击「测试连接」验证脚本是否能正常执行。'
+                : '先按右侧步骤在金山文档里新建脚本、生成令牌，再把链接与令牌填到左侧并保存。'}</p>
             </div>
           </div>
-          ${auth.authorized ? `
-          <div class="auth-meta">
-            <div class="auth-meta-item"><span>访问凭证有效期至</span><b>${esc(fmtDateTime(auth.expiresAt))}</b></div>
-            <div class="auth-meta-item"><span>刷新凭证有效期至</span><b>${auth.hasRefreshToken ? esc(fmtDateTime(auth.refreshExpiresAt)) : '—'}</b></div>
-            <div class="auth-meta-item"><span>最近授权时间</span><b>${esc(fmtDateTime(auth.authorizedAt))}</b></div>
-            <div class="auth-meta-item"><span>授权方式</span><b>${auth.hasRefreshToken ? 'OAuth 授权码' : '手动 Access Token'}</b></div>
-          </div>` : ''}
           <div class="auth-actions">
-            <button class="btn btn-primary" data-action="start-auth" ${!hasCreds || state.authStarting ? 'disabled' : ''}>${state.authStarting ? `<span class="spinner"></span>正在发起授权…` : `${icon('link')}${auth.authorized ? '重新授权' : '授权登录'}`}</button>
-            <button class="btn btn-ghost" data-action="test-connection" ${!auth.authorized || state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
-            ${auth.authorized ? `<button class="btn btn-danger-soft" data-action="clear-auth">解除授权</button>` : ''}
+            <button class="btn btn-soft" data-action="show-script">${icon('code')}查看 / 复制脚本代码</button>
+            <button class="btn btn-ghost" data-action="test-connection" ${!ready || state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
+            ${ready ? `<button class="btn btn-danger-soft" data-action="clear-auth">清空配置</button>` : ''}
           </div>
           ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
-          <details class="advanced-box">
-            <summary>无法完成浏览器授权？手动填写 Access Token</summary>
-            <div class="advanced-body">
-              <div class="field">
-                <label>Access Token</label>
-                <textarea class="textarea mono" data-bind="settingsDraft.manualToken" placeholder="粘贴通过其他方式获取的 access_token" spellcheck="false">${esc(d.manualToken)}</textarea>
-                <div class="help">手动 Token 有效期约 2 小时，过期后需要重新填写；推荐优先使用上方「授权登录」。</div>
-              </div>
-              <button class="btn btn-soft btn-sm mt-8" data-action="save-manual-token">保存 Token</button>
-            </div>
-          </details>
         </div>
 
         <div class="settings-card card" style="margin-top:18px" id="update-card">
@@ -1159,13 +1127,12 @@ function renderSettings() {
         </div>
 
         <div class="settings-card card" style="margin-top:18px">
-          <h3>${icon('book')}在 WPS 开放平台怎么配置</h3>
+          <h3>${icon('book')}个人版配置三步走（一次性）</h3>
           <div class="guide-steps">
-            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">打开 <b>open.wps.cn</b>，登录后进入开发者后台，创建一个应用（企业自建应用或第三方个人应用均可，以控制台可创建的类型为准）。</div></div>
-            <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">在「权限管理」申请并开通 <span class="code-chip">kso.sheets.readwrite</span>（传统表格读写）；如需粘贴分享链接自动解析文件，再申请 <span class="code-chip">kso.file_link.readwrite</span>。</div></div>
-            <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">在「安全配置 / 用户授权回调配置」添加回调地址，与左侧完全一致（默认 <span class="code-chip">http://127.0.0.1:53682/callback</span>）。</div></div>
-            <div class="guide-step"><div class="guide-num">4</div><div class="guide-body">回到本页填写 <b>AppID</b>、<b>AppSecret</b> 并保存。请确认应用<b>没有开启「接口签名」</b>（本软件使用 Bearer 模式；开启后请求会因缺少签名头而失败）。</div></div>
-            <div class="guide-step"><div class="guide-num">5</div><div class="guide-body">点击「授权登录」，用对目标表格有编辑权限的 WPS 账号同意授权。显示「已连接」后，点「测试连接」确认表格权限正常即可使用。</div></div>
+            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">打开任意一个金山文档在线表格 → 顶部菜单 <b>「效率」→「高级开发」→「AirScript 脚本编辑器」</b>（若入口名称略有不同，找「脚本编辑器」即可）。点击 <b>「+」新建脚本</b>，建议选「我的脚本」以便跨表格复用。</div></div>
+            <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">点击下方 <b>「查看 / 复制脚本代码」</b>，把代码<b>完整替换</b>粘贴进编辑器并保存（这就是让软件能读写表格的桥接脚本，只需做这一次）。</div></div>
+            <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">在编辑器工具栏点 <b>「脚本令牌」</b>创建并复制令牌；在左侧脚本列表「更多」菜单点 <b>「复制链接」</b>。把令牌和链接分别填到左侧两个输入框，点「保存配置」→「测试连接」，提示成功即可开始填表。</div></div>
+            <div class="guide-step"><div class="guide-num">4</div><div class="guide-body">以后在「填表方案」里照常粘贴任意个人金山文档分享链接（形如 <span class="code-chip">https://www.kdocs.cn/l/xxxx</span>）即可，<b>不需要给每张表单独放脚本</b>；只需确保该账号对目标表格有编辑权限。</div></div>
           </div>
         </div>
       </div>
@@ -1186,7 +1153,7 @@ function renderHelp() {
           <h3>四步完成自动填表</h3>
           <p>第一次使用按这个顺序操作，之后每天只需要第 3、4 步。</p>
           <div class="help-list">
-            <div class="help-item"><div class="n">1</div><div><h4>连接 WPS</h4><p>到「WPS 配置」填写 AppID / AppSecret，保存后点击「授权登录」。首次需要先在 WPS 开放平台创建应用并开通 <span class="code-chip">kso.sheets.readwrite</span> 权限；若想粘贴链接自动解析，再开通 <span class="code-chip">kso.file_link.readwrite</span>。</p></div></div>
+            <div class="help-item"><div class="n">1</div><div><h4>配置个人金山文档</h4><p>一次性的准备：在金山文档 AirScript 编辑器新建脚本、粘贴软件提供的桥接脚本，生成脚本令牌并复制 webhook 链接，填到「WPS 配置」保存。无需企业 WPS、无需开放平台应用。</p></div></div>
             <div class="help-item"><div class="n">2</div><div><h4>设置填表方案</h4><p>在「填表方案」粘贴在线表格链接并点击「解析并读取」。软件会识别日期表头（如 12月22日）和指标行（如 官旗消耗），勾选你要填的行并保存。不同链接、不同表格可以保存成多个方案。</p></div></div>
             <div class="help-item"><div class="n">3</div><div><h4>生成模板并填写</h4><p>在「模板与回填」选择日期（支持一次生成多天），点击「生成 Excel 模板」。打开生成的 .xlsx，只需在「数值」列填数；日期已预填，改动日期就能把数据填到别的日期列。</p></div></div>
             <div class="help-item"><div class="n">4</div><div><h4>导入预览并写入</h4><p>回到「模板与回填」上传填好的模板。软件读取在线表头，把每个日期映射到对应列并列出预览；确认无误后点击「确认写入」，写入后会自动逐格回读校验。</p></div></div>
@@ -1221,13 +1188,13 @@ function renderHelp() {
       <div>
         <div class="help-card card">
           <h3>常见问题</h3>
-          <div class="faq-item"><h4>提示「权限不足」怎么办？</h4><p>先确认应用已开通 <span class="code-chip">kso.sheets.readwrite</span> 并在开发者后台生效；再确认授权时使用的 WPS 账号对目标表格有编辑权限。若只是解析链接时报错，通常是缺少 <span class="code-chip">kso.file_link.readwrite</span>，可以在方案里直接填写文件 ID 绕过。</p></div>
-          <div class="faq-item"><h4>提示「接口签名」相关错误？</h4><p>本软件使用 Bearer 模式调用接口。请到 WPS 开放平台应用设置里关闭「接口签名」，保存后重新授权再试。</p></div>
-          <div class="faq-item"><h4>授权过期了怎么办？</h4><p>访问凭证 2 小时过期，软件会在到期前自动用 refresh_token 刷新；refresh_token 总有效期 365 天，到期后会提示重新授权。重新点击「授权登录」即可。</p></div>
-          <div class="faq-item"><h4>回调地址提示端口被占用？</h4><p>默认回调端口是 53682。关闭占用该端口的程序，或把 WPS 开发者后台与软件设置里的回调地址同时改成其他端口（例如 53683）再保存授权。</p></div>
+          <div class="faq-item"><h4>提示「脚本令牌无效 / 401」怎么办？</h4><p>脚本令牌可能已失效或被重新生成。到 AirScript 编辑器点「脚本令牌」重新生成并复制，填到「WPS 配置」保存即可。</p></div>
+          <div class="faq-item"><h4>提示「找不到脚本或文件 / 404」？</h4><p>webhook 链接可能复制不全或脚本被删除。在脚本编辑器左侧脚本列表「更多 → 复制链接」重新复制完整链接，填入后保存。</p></div>
+          <div class="faq-item"><h4>提示「没有权限」或写入失败？</h4><p>请确认生成脚本令牌的金山文档账号对目标在线表格有编辑权限；目标表格需为金山文档在线表格（不是本地文件或仅能查看的分享链接）。</p></div>
+          <div class="faq-item"><h4>需要每个表格都放一次脚本吗？</h4><p>不需要。建议新建「我的脚本」，放一次桥接脚本后，就能通过链接打开并读写你账号下有权限的任意个人在线表格。</p></div>
           <div class="faq-item"><h4>为什么导入后提示缺少日期列？</h4><p>说明模板里的日期在在线表头里找不到。请检查在线表头是否是「12月23日」「2026-12-23」「12/23」这类可识别格式，或者在线表格是否还没有添加该日期列。</p></div>
           <div class="faq-item"><h4>写入后显示「回读不一致」？</h4><p>可能是数值格式差异（如百分比、四舍五入）或在线表格有公式/格式影响显示。结果页会列出具体单元格、期望值和回读值，按提示检查即可；有问题的数据可以修正后重新导入。</p></div>
-          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和加密后的凭证保存在本机用户目录（可在 WPS 配置页底部看到路径）。软件只会连接你配置的 WPS 开放平台接口，不会把数据发送到其他服务器。</p></div>
+          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和加密后的脚本令牌保存在本机用户目录。软件只会通过你配置的 webhook 调用你自己的 AirScript 脚本来读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
           <div class="faq-item"><h4>软件怎么检查和安装更新？</h4><p>安装版启动后会自动到 GitHub Releases 检查新版本，发现后在后台下载；下载完成右上角会出现「重启更新」按钮，点击后软件退出、自动安装并重新打开，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动点「检查更新」，或关闭自动检查。</p></div>
         </div>
 
@@ -1282,43 +1249,27 @@ function renderAll() {
 
 function renderModal() {
   const root = document.getElementById('modal-root');
-  const m = state.authModal || state.modal;
+  const m = state.scriptModal || state.modal;
   if (!m) {
     root.innerHTML = '';
     return;
   }
-  if (state.authModal) {
-    const am = state.authModal;
+  if (state.scriptModal) {
+    const src = state.airscriptSource || '正在读取脚本代码…';
     root.innerHTML = `
     <div class="modal-backdrop">
       <div class="modal">
         <div class="modal-head">
-          <div><h3>${am.status === 'error' ? '授权未完成' : '在浏览器中完成 WPS 授权'}</h3></div>
+          <div><h3>${icon('code')}填表侠 · AirScript 桥接脚本</h3></div>
           <button class="modal-close" data-action="cancel-auth">${icon('x')}</button>
         </div>
-        <div class="auth-wait">
-          <div class="pulse">${am.status === 'error' ? icon('alert') : icon('shield')}</div>
-          <h4>${am.status === 'error' ? '授权失败' : am.submitting ? '正在获取访问凭证…' : '请在弹出的浏览器页面里登录并同意授权'}</h4>
-          <p>${am.status === 'error' ? esc(am.message || '授权失败，请关闭后重试。') : '授权完成后浏览器会自动跳回本机地址，本窗口会自动关闭。若浏览器没有自动打开，请复制下面的链接手动打开。'}</p>
-          ${am.status !== 'error' ? `
-          <div class="auth-url-box">
-            <span title="${esc(am.authUrl)}">${esc(am.authUrl)}</span>
-            <button class="btn btn-soft btn-sm" data-action="copy-auth-url">${icon('copy')}复制</button>
-            <button class="btn btn-ghost btn-sm" data-action="reopen-browser">${icon('external')}打开</button>
-          </div>
-          ${am.openError ? `<div class="banner warn mt-14" style="text-align:left">${icon('alert')}<div>浏览器没有自动打开：${esc(am.openError)}。请复制上面的链接手动打开。</div></div>` : ''}
-          <div class="auth-manual">
-            <label>已经授权成功，但窗口没有自动关闭？粘贴浏览器地址栏里的完整回调地址：</label>
-            <div class="input-group">
-              <input type="text" class="input mono" id="manual-callback-input" placeholder="http://127.0.0.1:53682/callback?code=...&state=..." spellcheck="false" autocomplete="off">
-              <button class="btn btn-primary" data-action="submit-manual-callback" ${am.submitting ? 'disabled' : ''}>${am.submitting ? '<span class="spinner"></span>提交中' : '提交'}</button>
-            </div>
-            ${am.submitError ? `<div class="banner error mt-14" style="text-align:left">${icon('alert')}<div>${esc(am.submitError)}</div></div>` : ''}
-          </div>` : ''}
+        <div class="script-modal-body">
+          <p class="desc">在金山文档「效率 → 高级开发 → AirScript 脚本编辑器」里新建脚本（建议选「我的脚本」），把下面代码<b>全选替换</b>粘贴进去并保存。只需做这一次，之后所有个人表格都复用它。</p>
+          <textarea class="textarea mono script-code-box" readonly spellcheck="false">${esc(src)}</textarea>
         </div>
         <div class="modal-foot">
-          <button class="btn btn-ghost" data-action="cancel-auth">${am.status === 'error' ? '关闭' : '取消授权'}</button>
-          ${am.status === 'error' ? `<button class="btn btn-primary" data-action="start-auth">重新发起授权</button>` : ''}
+          <button class="btn btn-ghost" data-action="cancel-auth">关闭</button>
+          <button class="btn btn-primary" data-action="copy-script">${icon('copy')}复制脚本代码</button>
         </div>
       </div>
     </div>`;
@@ -1607,8 +1558,8 @@ async function handleTemplateFile(filePath) {
   if (!filePath) return;
   const scheme = getWbScheme();
   if (!scheme) return;
-  if (!state.auth.authorized) {
-    toast('请先完成 WPS 授权，再导入模板。', 'info');
+  if (!isConnected()) {
+    toast('请先配置 AirScript 连接，再导入模板。', 'info');
     await navigate('settings');
     return;
   }
@@ -1669,10 +1620,8 @@ function settingsDraftDirty() {
   const d = state.settingsDraft;
   const s = state.settings;
   return (
-    !!String(d.appSecret || '').trim() ||
-    String(d.appId || '').trim() !== String(s.appId || '') ||
-    String(d.redirectUri || '').trim() !== String(s.redirectUri || '') ||
-    String(d.scopes || '').trim() !== String(s.scopes || '') ||
+    !!String(d.scriptToken || '').trim() ||
+    String(d.webhookUrl || '').trim() !== String(s.webhookUrl || '') ||
     String(d.apiBase || '').trim().replace(/\/+$/, '') !== String(s.apiBase || '').replace(/\/+$/, '')
   );
 }
@@ -1684,19 +1633,17 @@ async function saveSettingsFlow(silent = false) {
   try {
     const d = state.settingsDraft;
     const payload = {
-      appId: String(d.appId || '').trim(),
-      redirectUri: String(d.redirectUri || '').trim(),
-      scopes: String(d.scopes || '').trim(),
+      webhookUrl: String(d.webhookUrl || '').trim(),
       apiBase: String(d.apiBase || '').trim(),
     };
-    if (String(d.appSecret || '').trim()) payload.appSecret = String(d.appSecret).trim();
+    if (String(d.scriptToken || '').trim()) payload.scriptToken = String(d.scriptToken).trim();
     const s = await window.api.saveSettings(payload);
     applyServerState(s);
     syncSettingsDraft();
     state.settingsSaving = false;
     if (!silent) {
       renderAll();
-      toast('WPS 配置已保存。' + (state.settings.appId && state.settings.hasAppSecret ? '接下来可以点击「授权登录」。' : ''), 'success');
+      toast('连接配置已保存。' + (state.settings.webhookUrl && state.settings.hasScriptToken ? '接下来可以点「测试连接」。' : ''), 'success');
     }
     return true;
   } catch (err) {
@@ -1704,92 +1651,6 @@ async function saveSettingsFlow(silent = false) {
     if (!silent) renderView();
     toast(err.message || '保存配置失败', 'error');
     return false;
-  }
-}
-
-let authFlowSeq = 0;
-
-async function startAuthFlow() {
-  if (state.authStarting) return;
-  state.authStarting = true;
-  renderView();
-  try {
-    // 如果表单有未保存的修改，先自动保存，减少操作步骤
-    if (settingsDraftDirty()) {
-      const ok = await saveSettingsFlow(true);
-      if (!ok) {
-        state.authStarting = false;
-        renderView();
-        return;
-      }
-    }
-    if (!state.settings.appId || !state.settings.hasAppSecret) {
-      state.authStarting = false;
-      renderView();
-      toast('请先填写并保存 AppID 和 AppSecret。', 'error');
-      return;
-    }
-    const { info, state: s1 } = await window.api.beginAuth();
-    applyServerState(s1);
-    const flowId = ++authFlowSeq;
-    state.authStarting = false;
-    state.authModal = { flowId, status: 'waiting', authUrl: info.authUrl, openError: info.openError || '', submitting: false, submitError: '', message: '' };
-    renderModal();
-    // 等待回调完成（不阻塞界面）
-    window.api
-      .waitAuth()
-      .then(async (res) => {
-        if (!state.authModal || state.authModal.flowId !== flowId) return;
-        state.authModal = null;
-        applyServerState(res.state);
-        syncSettingsDraft();
-        renderModal();
-        renderAll();
-        toast('WPS 授权成功，账号已连接。', 'success');
-      })
-      .catch((err) => {
-        if (!state.authModal || state.authModal.flowId !== flowId) return;
-        state.authModal.status = 'error';
-        state.authModal.message = err.message || '授权失败';
-        renderModal();
-      });
-  } catch (err) {
-    state.authStarting = false;
-    renderView();
-    toast(err.message || '发起授权失败', 'error');
-  }
-}
-
-async function submitManualCallback() {
-  const am = state.authModal;
-  if (!am || am.submitting) return;
-  const input = document.getElementById('manual-callback-input');
-  const url = input ? input.value.trim() : '';
-  if (!url) {
-    am.submitError = '请先粘贴浏览器地址栏里的完整回调地址，或只粘贴 code 的值。';
-    renderModal();
-    return;
-  }
-  am.submitting = true;
-  am.submitError = '';
-  renderModal();
-  try {
-    const res = await window.api.submitCallback(url);
-    const flowId = am.flowId;
-    if (state.authModal && state.authModal.flowId === flowId) {
-      state.authModal = null;
-      applyServerState(res.state);
-      syncSettingsDraft();
-      renderModal();
-      renderAll();
-      toast('WPS 授权成功，账号已连接。', 'success');
-    }
-  } catch (err) {
-    if (state.authModal && state.authModal.flowId === am.flowId) {
-      state.authModal.submitting = false;
-      state.authModal.submitError = err.message || '提交失败';
-      renderModal();
-    }
   }
 }
 
@@ -2270,8 +2131,8 @@ const ACTIONS = {
 
   async 'pick-template'() {
     if (state.wb.previewLoading || state.wb.writing) return;
-    if (!state.auth.authorized) {
-      toast('请先完成 WPS 授权，再导入模板。', 'info');
+    if (!isConnected()) {
+      toast('请先配置 AirScript 连接，再导入模板。', 'info');
       await navigate('settings');
       return;
     }
@@ -2365,58 +2226,42 @@ const ACTIONS = {
     await saveSettingsFlow(false);
   },
 
-  async 'start-auth'() {
-    if (state.authModal) {
-      if (state.authModal.status !== 'error') return;
-      state.authModal = null;
-      renderModal();
-    }
-    await startAuthFlow();
-  },
-
-  async 'reopen-browser'() {
-    const am = state.authModal;
-    if (!am || !am.authUrl) return;
+  async 'show-script'() {
     try {
-      await window.api.openExternal(am.authUrl);
+      if (!state.airscriptSource) {
+        const res = await window.api.getScript();
+        state.airscriptSource = res.source || '';
+      }
+      state.scriptModal = {};
+      renderModal();
     } catch (err) {
-      toast(err.message || '打开浏览器失败，请复制链接手动打开。', 'error');
+      toast(err.message || '读取脚本失败', 'error');
     }
   },
 
-  async 'copy-auth-url'() {
-    const am = state.authModal;
-    if (!am || !am.authUrl) return;
-    await copyText(am.authUrl, '授权链接已复制');
-  },
-
-  async 'submit-manual-callback'() {
-    await submitManualCallback();
+  async 'copy-script'() {
+    const src = state.airscriptSource || '';
+    await copyText(src, '脚本代码已复制，粘贴到 AirScript 编辑器即可');
   },
 
   async 'cancel-auth'() {
-    if (!state.authModal) return;
-    state.authModal = null;
+    state.scriptModal = null;
     renderModal();
     renderAll();
-    try {
-      await window.api.cancelAuth();
-    } catch (_) {
-      /* ignore */
-    }
   },
 
   async 'clear-auth'() {
-    const ok = await showConfirm({ title: '解除 WPS 授权？', message: '解除后需要重新点击「授权登录」。本机保存的方案、模板和记录不会受影响。', confirmText: '解除授权', cancelText: '取消', danger: true });
+    const ok = await showConfirm({ title: '清空连接配置？', message: '清空后需要重新填写 webhook 链接与脚本令牌。本机保存的方案、模板和记录不会受影响。', confirmText: '清空配置', cancelText: '取消', danger: true });
     if (!ok) return;
     try {
       const s = await window.api.clearAuth();
       applyServerState(s);
+      syncSettingsDraft();
       state.testResult = null;
       renderAll();
-      toast('已解除 WPS 授权。', 'success');
+      toast('已清空连接配置。', 'success');
     } catch (err) {
-      toast(err.message || '解除授权失败', 'error');
+      toast(err.message || '清空失败', 'error');
     }
   },
 
@@ -2435,32 +2280,6 @@ const ACTIONS = {
       state.testing = false;
       state.testResult = { ok: false, message: err.message || '测试失败' };
       renderView();
-    }
-  },
-
-  async 'save-manual-token'() {
-    const token = String(state.settingsDraft.manualToken || '').trim();
-    if (token.length < 10) {
-      toast('请粘贴完整的 Access Token。', 'error');
-      return;
-    }
-    try {
-      const s = await window.api.setManualToken(token);
-      applyServerState(s);
-      syncSettingsDraft();
-      state.testResult = null;
-      renderAll();
-      toast('Access Token 已保存（约 2 小时有效）。', 'success');
-    } catch (err) {
-      toast(err.message || '保存 Token 失败', 'error');
-    }
-  },
-
-  async 'open-wps-open'() {
-    try {
-      await window.api.openExternal('https://open.wps.cn/');
-    } catch (err) {
-      toast(err.message || '打开链接失败', 'error');
     }
   },
 
@@ -2537,15 +2356,11 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-// 弹窗输入框回车提交回调
+// 弹窗内输入框回车不触发意外关闭
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  if (e.target && e.target.id === 'manual-callback-input') {
-    e.preventDefault();
-    submitManualCallback();
-  }
   if (e.target && e.target.closest && e.target.closest('.modal-backdrop') && e.target.tagName === 'INPUT') {
-    // 避免在弹窗输入框回车触发意外关闭
+    // 保持弹窗打开
   }
 });
 

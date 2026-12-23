@@ -386,6 +386,7 @@ async function analyzeScheme(wps, payload) {
   let fileId = String(payload.fileId || '').trim();
   let driveId = String(payload.driveId || '').trim();
   let resolvedFromLink = false;
+  if (typeof wps.setLink === 'function') wps.setLink(linkUrl);
 
   if (!fileId) {
     if (!linkUrl) throw makeError('config', '请先填写在线表格链接，或直接填写文件 ID。');
@@ -507,6 +508,7 @@ class FillService {
 
   async _loadOnlineContext(scheme) {
     const linkUrl = scheme.linkUrl || '';
+    if (typeof this.wps.setLink === 'function') this.wps.setLink(linkUrl);
     let fileId = scheme.fileId || '';
     if (!fileId) {
       if (!linkUrl) throw makeError('scheme', '方案里还没有在线表格链接或文件 ID，请先到「填表方案」解析表格。');
@@ -724,6 +726,7 @@ class FillService {
     if (!plan.canWrite) throw makeError('preview', '预览中仍有错误，请先修正模板并重新导入，暂时不能写入。');
     const start = Date.now();
     const cells = plan.cells;
+    if (typeof this.wps.setLink === 'function') this.wps.setLink(plan.linkUrl || '');
     await this.wps.ensureAccessToken();
 
     const failed = [];
@@ -848,11 +851,12 @@ class FillService {
     } catch (err) {
       return { ok: false, kind: err.kind || 'auth', message: err.message };
     }
-    const scheme = this.store.listSchemes().find((s) => s.fileId);
+    const scheme = this.store.listSchemes().find((s) => s.fileId || s.linkUrl);
     if (!scheme) {
-      return { ok: true, message: '授权凭证有效。还没有带文件 ID 的方案，暂未校验表格读取权限。' };
+      return { ok: true, message: '脚本令牌有效。还没有带在线表格链接的方案，暂未校验表格读取权限。' };
     }
     try {
+      if (typeof this.wps.setLink === 'function') this.wps.setLink(scheme.linkUrl || '');
       const sheets = await this.wps.getSheets(scheme.fileId);
       return { ok: true, message: `连接成功：可读取「${scheme.name}」的 ${sheets.length} 个工作表，表格权限正常。` };
     } catch (err) {

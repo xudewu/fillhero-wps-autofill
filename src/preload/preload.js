@@ -19,13 +19,8 @@ contextBridge.exposeInMainWorld('api', {
 
   saveSettings: (payload) => call('settings:save', payload),
   clearAuth: () => call('settings:clearAuth'),
-  beginAuth: () => call('auth:begin'),
-  waitAuth: () => call('auth:wait'),
-  startAuth: () => call('auth:start'),
-  submitCallback: (url) => call('auth:submitCallback', { url }),
-  cancelAuth: () => call('auth:cancel'),
+  getScript: () => call('settings:getScript'),
   testConnection: () => call('auth:test'),
-  setManualToken: (token) => call('auth:setManualToken', { token }),
 
   analyzeScheme: (payload) => call('scheme:analyze', payload),
   saveScheme: (scheme) => call('scheme:save', scheme),

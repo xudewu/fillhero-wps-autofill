@@ -6,10 +6,8 @@ const crypto = require('crypto');
 const { buildSeedScheme } = require('../shared/seed');
 
 const DEFAULT_SETTINGS = {
-  appId: '',
-  redirectUri: 'http://127.0.0.1:53682/callback',
-  scopes: 'kso.sheets.readwrite,kso.file_link.readwrite',
-  apiBase: 'https://openapi.wps.cn',
+  webhookUrl: '',
+  apiBase: 'https://www.kdocs.cn',
   autoCheckUpdates: true,
 };
 
@@ -61,10 +59,8 @@ class Store {
     return {
       version: 1,
       settings: {
-        appId: '',
-        appSecretEnc: '',
-        redirectUri: DEFAULT_SETTINGS.redirectUri,
-        scopes: DEFAULT_SETTINGS.scopes,
+        webhookUrl: '',
+        scriptTokenEnc: '',
         apiBase: DEFAULT_SETTINGS.apiBase,
         autoCheckUpdates: true,
       },
@@ -126,11 +122,9 @@ class Store {
   getSettingsPublic() {
     const s = this.data.settings;
     return {
-      appId: s.appId || '',
-      redirectUri: s.redirectUri || DEFAULT_SETTINGS.redirectUri,
-      scopes: s.scopes || DEFAULT_SETTINGS.scopes,
+      webhookUrl: s.webhookUrl || '',
       apiBase: s.apiBase || DEFAULT_SETTINGS.apiBase,
-      hasAppSecret: !!s.appSecretEnc,
+      hasScriptToken: !!s.scriptTokenEnc,
       autoCheckUpdates: s.autoCheckUpdates !== false,
     };
   }
@@ -138,10 +132,8 @@ class Store {
   getSettingsInternal() {
     const s = this.data.settings;
     return {
-      appId: (s.appId || '').trim(),
-      appSecret: this.cipher.decrypt(s.appSecretEnc),
-      redirectUri: (s.redirectUri || DEFAULT_SETTINGS.redirectUri).trim(),
-      scopes: (s.scopes || DEFAULT_SETTINGS.scopes).trim(),
+      webhookUrl: (s.webhookUrl || '').trim(),
+      scriptToken: this.cipher.decrypt(s.scriptTokenEnc),
       apiBase: (s.apiBase || DEFAULT_SETTINGS.apiBase).trim().replace(/\/+$/, ''),
       autoCheckUpdates: s.autoCheckUpdates !== false,
     };
@@ -149,27 +141,13 @@ class Store {
 
   updateSettings(patch = {}) {
     const s = this.data.settings;
-    const prevAppId = s.appId || '';
-    const prevApiBase = s.apiBase || DEFAULT_SETTINGS.apiBase;
-    const prevRedirect = s.redirectUri || DEFAULT_SETTINGS.redirectUri;
-
-    if (typeof patch.appId === 'string') s.appId = patch.appId.trim();
-    if (typeof patch.redirectUri === 'string') s.redirectUri = patch.redirectUri.trim() || DEFAULT_SETTINGS.redirectUri;
-    if (typeof patch.scopes === 'string') s.scopes = patch.scopes.trim() || DEFAULT_SETTINGS.scopes;
+    if (typeof patch.webhookUrl === 'string') s.webhookUrl = patch.webhookUrl.trim();
     if (typeof patch.apiBase === 'string') s.apiBase = (patch.apiBase.trim() || DEFAULT_SETTINGS.apiBase).replace(/\/+$/, '');
-    if (typeof patch.appSecret === 'string' && patch.appSecret.trim() !== '') {
-      s.appSecretEnc = this.cipher.encrypt(patch.appSecret.trim());
+    if (typeof patch.scriptToken === 'string' && patch.scriptToken.trim() !== '') {
+      s.scriptTokenEnc = this.cipher.encrypt(patch.scriptToken.trim());
     }
-    if (patch.clearAppSecret === true) s.appSecretEnc = '';
+    if (patch.clearScriptToken === true) s.scriptTokenEnc = '';
     if (typeof patch.autoCheckUpdates === 'boolean') s.autoCheckUpdates = patch.autoCheckUpdates;
-
-    // 更换 AppID 或 API 地址后，旧 token 不再可信
-    if ((s.appId || '') !== prevAppId || (s.apiBase || DEFAULT_SETTINGS.apiBase) !== prevApiBase) {
-      this.clearAuth(false);
-    }
-    if ((s.redirectUri || '') !== prevRedirect) {
-      // 回调地址变化不需要清空 token，但进行中的授权需要重新开始（由上层处理）
-    }
     this.save();
     return this.getSettingsPublic();
   }
@@ -189,17 +167,11 @@ class Store {
   }
 
   getAuthPublic() {
-    const a = this.getAuthInternal();
-    const hasAccess = !!a.accessToken;
-    const hasRefresh = !!a.refreshToken;
+    const s = this.data.settings;
+    const authorized = !!(s.webhookUrl && s.scriptTokenEnc);
     return {
-      authorized: hasAccess || hasRefresh,
-      hasAccessToken: hasAccess,
-      hasRefreshToken: hasRefresh,
-      expiresAt: a.expiresAt || 0,
-      refreshExpiresAt: a.refreshExpiresAt || 0,
-      authorizedAt: a.authorizedAt || 0,
-      accessExpired: !!a.expiresAt && a.expiresAt <= Date.now() + 5000,
+      authorized,
+      configured: authorized,
     };
   }
 
