@@ -135,8 +135,8 @@ function hostOf(url) {
 const state = {
   view: 'dashboard',
   app: { version: '1.0.0', today: '' },
-  settings: { webhookUrl: '', apiBase: 'https://www.kdocs.cn', hasScriptToken: false },
-  auth: { authorized: false },
+  settings: { apiBase: 'https://www.kdocs.cn', autoCheckUpdates: true, hasCustomEndpoints: false },
+  auth: { authorized: false, loggedIn: false, probeCount: 0 },
   schemes: [],
   history: [],
   update: null,
@@ -162,14 +162,12 @@ const state = {
     errorKind: '',
   },
 
-  settingsDraft: { webhookUrl: '', scriptToken: '', apiBase: 'https://www.kdocs.cn' },
+  settingsDraft: { apiBase: 'https://www.kdocs.cn' },
   settingsDirty: false,
-  showSecret: false,
   settingsSaving: false,
   testing: false,
   testResult: null,
-  airscriptSource: '',
-  scriptModal: null,
+  probeInfo: null,
   modal: null,
   historyFilter: 'all',
 };
@@ -197,6 +195,11 @@ async function boot() {
     if (window.api.onUpdateStatus) {
       window.api.onUpdateStatus((st) => handleUpdateStatus(st));
     }
+    if (window.api.onLoginStatus) {
+      window.api.onLoginStatus(() => {
+        refreshServerState().then(() => renderAll()).catch(() => {});
+      });
+    }
   } catch (err) {
     document.getElementById('view').innerHTML = `<div class="page"><div class="banner error">${icon('alert')} 应用初始化失败：${esc(err.message || err)}</div></div>`;
   }
@@ -219,11 +222,8 @@ async function refreshServerState() {
 }
 
 function syncSettingsDraft() {
-  const s = state.settings;
   state.settingsDraft = {
-    webhookUrl: s.webhookUrl || '',
-    scriptToken: '',
-    apiBase: s.apiBase || 'https://www.kdocs.cn',
+    apiBase: state.settings.apiBase || 'https://www.kdocs.cn',
   };
   state.settingsDirty = false;
 }
@@ -276,27 +276,27 @@ function syncDraftSnapshotFields(draft) {
  * ============================================================ */
 
 function isConnected() {
-  return !!(state.settings && state.settings.webhookUrl && state.settings.hasScriptToken);
+  return !!(state.auth && (state.auth.loggedIn || state.auth.authorized));
 }
 
 function renderSidebar() {
   document.querySelectorAll('#nav .nav-item').forEach((el) => {
     el.classList.toggle('active', el.dataset.view === state.view);
   });
-  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
+  const ready = isConnected();
   const dot = document.getElementById('status-dot');
   const title = document.getElementById('status-title');
   const sub = document.getElementById('status-sub');
   dot.classList.toggle('on', ready);
   if (ready) {
-    title.textContent = '金山文档已配置';
-    sub.textContent = 'AirScript 桥接已就绪';
+    title.textContent = '金山文档已登录';
+    sub.textContent = '开箱即用，可直接读写表格';
   } else {
-    title.textContent = '尚未连接金山文档';
-    sub.textContent = '点击配置 AirScript 脚本';
+    title.textContent = '尚未登录金山文档';
+    sub.textContent = '点「登录金山文档」扫码一次';
   }
   const upd = state.update;
-  document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.1.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
+  document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.3.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
 }
 
 const VIEW_META = {
@@ -304,7 +304,7 @@ const VIEW_META = {
   schemes: { title: '填表方案', sub: '一个方案对应一张在线表格：设置要填的行，之后就能反复生成模板、导入回填。' },
   workbench: { title: '模板与回填', sub: '生成模板 → 填写数据 → 导入预览 → 一键写入，日期会自动对应到在线表格的列。' },
   history: { title: '执行记录', sub: '查看模板生成、数据回填和授权操作的历史记录。' },
-  settings: { title: 'WPS 配置', sub: '配置个人金山文档的 AirScript 脚本与令牌，一次配置即可长期使用，凭证只保存在本机。' },
+  settings: { title: 'WPS 配置', sub: '扫码登录个人金山文档一次即可开箱即用，无需脚本、代码或令牌，会话只保存在本机。' },
   help: { title: '使用帮助', sub: '几分钟了解完整流程、模板规则和常见问题。' },
 };
 
@@ -405,17 +405,17 @@ function handleUpdateStatus(st) {
 
 function renderTopbar() {
   const meta = VIEW_META[state.view] || VIEW_META.dashboard;
-  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
-  let actions = updateBadge() + `<button class="btn btn-ghost btn-sm" data-action="goto" data-view="settings"><span class="status-dot ${ready ? 'on' : ''}" style="width:8px;height:8px;box-shadow:none;background:${ready ? '#0fa97f' : '#e6a23c'}"></span>${ready ? '金山文档已配置' : '待配置连接'}</button>`;
+  const ready = isConnected();
+  let actions = updateBadge() + `<button class="btn btn-ghost btn-sm" data-action="goto" data-view="settings"><span class="status-dot ${ready ? 'on' : ''}" style="width:8px;height:8px;box-shadow:none;background:${ready ? '#0fa97f' : '#e6a23c'}"></span>${ready ? '金山文档已登录' : '未登录 · 点此登录'}</button>`;
   if (state.view === 'dashboard' || state.view === 'schemes') {
     actions += `<button class="btn btn-primary" data-action="new-scheme">${icon('plus')}新建方案</button>`;
   } else if (state.view === 'workbench') {
     actions += `<button class="btn btn-ghost" data-action="goto" data-view="history">${icon('clock')}执行记录</button>`;
   } else if (state.view === 'history' && state.history.length) {
     actions += `<button class="btn btn-ghost" data-action="clear-history">${icon('trash')}清空记录</button>`;
-  } else if (state.view === 'help') {
-    actions += `<button class="btn btn-ghost" data-action="goto" data-view="settings">${icon('key')}配置连接</button>`;
-  }
+    } else if (state.view === 'help') {
+      actions += `<button class="btn btn-ghost" data-action="goto" data-view="settings">${icon('key')}登录文档</button>`;
+    }
   document.getElementById('topbar').innerHTML = `
     <div>
       <h1 class="page-title">${esc(meta.title)}</h1>
@@ -475,8 +475,8 @@ function renderDashboard() {
        </div>`;
 
   const tipHtml = ready
-    ? `<div class="mini-tip"><strong>个人金山文档已连接。</strong>通过 AirScript 脚本读写表格，一次配置即可长期使用；如需更换令牌，回到「WPS 配置」修改即可。</div>`
-    : `<div class="mini-tip"><strong>还差一步：连接个人金山文档。</strong>生成模板不需要连接；导入预览和写入在线表格前，需要先到「WPS 配置」配置 AirScript。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去配置连接 →</button></div>`;
+    ? `<div class="mini-tip"><strong>个人金山文档已登录。</strong>会话已保存在本机，打开软件即可直接读写你的在线表格，无需再配置脚本或令牌。</div>`
+    : `<div class="mini-tip"><strong>还差一步：登录个人金山文档。</strong>生成模板不需要登录；导入预览和写入在线表格前，扫码登录一次即可长期使用。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去登录 →</button></div>`;
 
   const lastWriteText = lastWrite ? fmtRelative(lastWrite.time) : '—';
   const lastWriteHint = lastWrite ? `${lastWrite.schemeName || ''} · ${lastWrite.summary || ''}` : '完成第一次回填后会显示在这里';
@@ -516,11 +516,11 @@ function renderDashboard() {
         </div>
       </div>
       <div class="stat-card">
-        <div class="stat-icon ${ready ? 'teal' : 'amber'}">${icon(ready ? 'shield' : 'key')}</div>
+          <div class="stat-icon ${ready ? 'teal' : 'amber'}">${icon(ready ? 'shield' : 'key')}</div>
         <div class="flex-1">
-          <div class="stat-label">文档连接</div>
-          <div class="stat-value" style="font-size:19px">${ready ? '已配置' : '未配置'}</div>
-          <div class="stat-hint">${ready ? 'AirScript 桥接已就绪' : '需要配置脚本与令牌'}</div>
+          <div class="stat-label">文档登录</div>
+          <div class="stat-value" style="font-size:19px">${ready ? '已登录' : '未登录'}</div>
+          <div class="stat-hint">${ready ? '会话已保存，开箱即用' : '扫码登录一次即可'}</div>
         </div>
       </div>
       <div class="stat-card">
@@ -798,7 +798,7 @@ function renderWorkbench() {
   if (!scheme) return '';
   if (state.wb.schemeId !== scheme.id) state.wb.schemeId = scheme.id;
   const info = wbDateInfo(scheme);
-  const ready = !!(state.settings.webhookUrl && state.settings.hasScriptToken);
+  const ready = isConnected();
   const wb = state.wb;
   const rows = enabledRowsOf(scheme).length;
   const dates = (scheme.dateColumns || []).length;
@@ -811,8 +811,8 @@ function renderWorkbench() {
 
   const dropContent = !ready
     ? `<div class="dz-icon">${icon('lock')}</div>
-       <div class="dz-title">先配置 AirScript 连接，再导入模板</div>
-       <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」。</div>`
+       <div class="dz-title">先登录金山文档，再导入模板</div>
+       <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」扫码登录一次。</div>`
     : wb.previewLoading
       ? `<div class="dz-icon"><span class="spinner lg"></span></div><div class="dz-title">正在读取在线表头并生成预览…</div><div class="dz-sub">正在核对日期对应的列和当前单元格内容</div>`
       : wb.preview
@@ -831,7 +831,7 @@ function renderWorkbench() {
       </div>
     </div>
 
-    ${!ready ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有配置个人金山文档连接：生成模板不受影响；导入预览和写入在线表格前，需要先配置 AirScript。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去配置连接</button></div>` : ''}
+    ${!ready ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有登录个人金山文档：生成模板不受影响；导入预览和写入在线表格前，需要先扫码登录一次。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去登录</button></div>` : ''}
     ${ready && !dates ? `<div class="banner warn mt-14">${icon('alert')}<div>这个方案还没有识别到在线日期列。生成模板可以继续，但导入时可能无法匹配日期，建议先到「填表方案」点击「刷新工作表结构」。</div><button class="btn btn-ghost btn-sm" data-action="goto-scheme" data-id="${esc(scheme.id)}">去检查方案</button></div>` : ''}
     ${!dates && !scheme.loadedAt ? `<div class="banner info mt-14">${icon('info')}<div>这个方案还没有解析过在线表格结构。如果已配置好表头与行，也可以直接生成模板；否则请先到「填表方案」解析链接。</div></div>` : ''}
 
@@ -1055,84 +1055,69 @@ function renderSettings() {
   const s = state.settings;
   const d = state.settingsDraft;
   const tr = state.testResult;
-  const ready = !!(s.webhookUrl && s.hasScriptToken);
-  const encryptedNote = s.hasScriptToken
-    ? state.app.encryptionStrong
-      ? '脚本令牌已使用系统级加密存储'
-      : '脚本令牌已保存在本机配置文件（当前系统不支持强加密）'
-    : '尚未保存脚本令牌';
+  const pi = state.probeInfo;
+  const ready = isConnected();
 
   return `
   <div class="page">
     <div class="settings-grid">
       <div class="settings-card card">
-        <h3>${icon('key')}个人金山文档连接配置（AirScript）</h3>
-        <p class="desc">无需企业 WPS、无需开放平台应用。只需在金山文档的 AirScript 里放一次脚本，把 webhook 链接与脚本令牌填到这里即可。令牌只保存在本机。</p>
-        <div class="form-grid">
-          <div class="field span-2">
-            <label>脚本 Webhook 链接</label>
-            <input type="text" class="input mono" data-bind="settingsDraft.webhookUrl" value="${esc(d.webhookUrl)}" placeholder="https://www.kdocs.cn/api/v3/ide/file/.../script/.../sync_task" spellcheck="false" autocomplete="off">
-            <div class="help">在 AirScript 脚本编辑器左侧脚本列表的「更多」菜单里点「复制链接」，把完整链接粘贴到这里。</div>
-          </div>
-          <div class="field span-2">
-            <label>脚本令牌（AirScript-Token）</label>
-            <div class="secret-wrap">
-              <input type="${state.showSecret ? 'text' : 'password'}" class="input mono" data-bind="settingsDraft.scriptToken" value="${esc(d.scriptToken)}" placeholder="${s.hasScriptToken ? '已保存，留空表示不修改' : '粘贴脚本令牌 APIToken'}" autocomplete="new-password" spellcheck="false">
-              <button class="secret-toggle" data-action="toggle-secret" title="${state.showSecret ? '隐藏' : '显示'}">${icon(state.showSecret ? 'eyeOff' : 'eye')}</button>
-            </div>
-            <div class="help">${s.hasScriptToken ? '已加密保存。如需更换，直接输入新令牌后保存；留空则保持不变。' : '在 AirScript 编辑器工具栏点击「脚本令牌」生成并复制，只保存在本机。'}</div>
+        <h3>${icon('key')}登录个人金山文档（开箱即用）</h3>
+        <p class="desc">不用企业 WPS，也不用新建脚本、复制代码或生成令牌。点下面的按钮，在内置窗口里用个人账号扫码登录一次即可；登录状态保存在本机，以后打开软件就能直接填表。</p>
+        <div class="auth-status-box ${ready ? '' : 'off'}">
+          <div class="auth-ring">${icon(ready ? 'shield' : 'lock')}</div>
+          <div class="auth-status-text">
+            <h4>${ready ? '已登录个人金山文档' : '尚未登录'}</h4>
+            <p>${ready
+              ? '会话已保存在本机，解析表格、生成模板、导入回填都不需要再登录或配置。'
+              : '点「登录金山文档」，在打开的窗口里扫码或输入账号密码；看到自己的文档列表后会自动回到软件。'}</p>
           </div>
         </div>
-        <details class="advanced-box">
-          <summary>高级选项</summary>
+        <div class="auth-actions">
+          ${ready
+            ? `<button class="btn btn-primary" data-action="refresh-login">${icon('refresh')}刷新登录状态</button>
+               <button class="btn btn-ghost" data-action="test-connection" ${state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
+               <button class="btn btn-danger-soft" data-action="logout">退出登录</button>`
+            : `<button class="btn btn-primary btn-lg" data-action="start-login">${icon('user')}登录金山文档</button>`}
+        </div>
+        ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
+
+        <details class="advanced-box mt-20">
+          <summary>首次接入 / 接口自检（一般无需操作）</summary>
           <div class="advanced-body">
-            <div class="field">
-              <label>接口主机地址</label>
+            <p class="desc">正常情况下登录后即可直接使用。若首次解析表格时提示「接口尚未对齐」，点下面的按钮打开你的一张目标在线表格，等页面完整显示后关闭窗口，再点「采集接口日志」把结果发给开发者即可完成适配。</p>
+            <div class="row gap-8 wrap">
+              <button class="btn btn-soft btn-sm" data-action="open-sheet-probe">${icon('external')}打开目标表格并采集</button>
+              <button class="btn btn-ghost btn-sm" data-action="get-probe">${icon('file')}采集接口日志</button>
+              ${pi ? `<button class="btn btn-ghost btn-sm" data-action="copy-probe">${icon('copy')}复制日志摘要</button>` : ''}
+            </div>
+            ${pi ? `<div class="banner info mt-12">${icon('info')}<div>已采集 <b>${pi.total}</b> 条请求、<b>${pi.endpoints.length}</b> 个接口。日志文件：<span class="mono">${esc(pi.file)}</span>${pi.endpoints.length ? `<div class="mt-8" style="max-height:150px;overflow:auto">${pi.endpoints.slice(0, 12).map((e) => `<div class="mono" style="font-size:11px">${esc(e.method)} ${esc(e.pathname)}</div>`).join('')}</div>` : ''}</div></div>` : ''}
+            <div class="field mt-14">
+              <label>接口主机地址（高级）</label>
               <input type="text" class="input mono" data-bind="settingsDraft.apiBase" value="${esc(d.apiBase)}" placeholder="https://www.kdocs.cn" spellcheck="false">
               <div class="help">默认 https://www.kdocs.cn，通常不需要修改。</div>
             </div>
+            <div class="row between mt-12">
+              <span class="muted" style="font-size:11.5px">已保存的登录会话仅存于本机浏览器配置目录，不会上传第三方。</span>
+              <button class="btn btn-ghost btn-sm" data-action="save-settings" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? `<span class="spinner"></span>保存中…` : `${icon('save')}保存`}</button>
+            </div>
           </div>
         </details>
-        <div class="row between mt-20">
-          <div class="muted" style="font-size:11.5px">${esc(encryptedNote)}</div>
-          <button class="btn btn-primary" data-action="save-settings" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? `<span class="spinner"></span>保存中…` : `${icon('save')}保存配置`}</button>
-        </div>
       </div>
 
       <div>
-        <div class="auth-card card">
-          <h3>${icon('shield')}连接状态</h3>
-          <p class="desc">配置 webhook 链接与脚本令牌后，点「测试连接」验证是否能读写你的个人在线表格。</p>
-          <div class="auth-status-box ${ready ? '' : 'off'}">
-            <div class="auth-ring">${icon(ready ? 'shield' : 'alert')}</div>
-            <div class="auth-status-text">
-              <h4>${ready ? 'AirScript 已配置' : '尚未配置 AirScript'}</h4>
-              <p>${ready
-                ? 'webhook 链接与脚本令牌都已保存，点击「测试连接」验证脚本是否能正常执行。'
-                : '先按右侧步骤在金山文档里新建脚本、生成令牌，再把链接与令牌填到左侧并保存。'}</p>
-            </div>
-          </div>
-          <div class="auth-actions">
-            <button class="btn btn-soft" data-action="show-script">${icon('code')}查看 / 复制脚本代码</button>
-            <button class="btn btn-ghost" data-action="test-connection" ${!ready || state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
-            ${ready ? `<button class="btn btn-danger-soft" data-action="clear-auth">清空配置</button>` : ''}
-          </div>
-          ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
-        </div>
-
-        <div class="settings-card card" style="margin-top:18px" id="update-card">
+        <div class="settings-card card" id="update-card">
           <h3>${icon('refresh')}软件更新</h3>
           <p class="desc">软件通过 GitHub Releases 发布新版本：启动时自动检查并在后台下载，下载完成后由你决定何时重启安装。</p>
           <div id="update-panel">${renderUpdatePanel()}</div>
         </div>
 
         <div class="settings-card card" style="margin-top:18px">
-          <h3>${icon('book')}个人版配置三步走（一次性）</h3>
+          <h3>${icon('book')}开箱即用两步走</h3>
           <div class="guide-steps">
-            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">打开任意一个金山文档在线表格 → 顶部菜单 <b>「效率」→「高级开发」→「AirScript 脚本编辑器」</b>（若入口名称略有不同，找「脚本编辑器」即可）。点击 <b>「+」新建脚本</b>，建议选「我的脚本」以便跨表格复用。</div></div>
-            <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">点击下方 <b>「查看 / 复制脚本代码」</b>，把代码<b>完整替换</b>粘贴进编辑器并保存（这就是让软件能读写表格的桥接脚本，只需做这一次）。</div></div>
-            <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">在编辑器工具栏点 <b>「脚本令牌」</b>创建并复制令牌；在左侧脚本列表「更多」菜单点 <b>「复制链接」</b>。把令牌和链接分别填到左侧两个输入框，点「保存配置」→「测试连接」，提示成功即可开始填表。</div></div>
-            <div class="guide-step"><div class="guide-num">4</div><div class="guide-body">以后在「填表方案」里照常粘贴任意个人金山文档分享链接（形如 <span class="code-chip">https://www.kdocs.cn/l/xxxx</span>）即可，<b>不需要给每张表单独放脚本</b>；只需确保该账号对目标表格有编辑权限。</div></div>
+            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">点左侧 <b>「登录金山文档」</b>，用你的个人账号扫码登录一次。会话保存在本机，以后不用再登录，也<b>不用复制任何代码或令牌</b>。</div></div>
+            <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">到「填表方案」粘贴任意个人金山文档分享链接（形如 <span class="code-chip">https://www.kdocs.cn/l/xxxx</span>），点「解析并读取」识别日期表头和指标行，勾选要填的行并保存。不同链接可保存成多个方案。</div></div>
+            <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">之后每天只需在「模板与回填」生成模板 → 填数值 → 导入预览 → 确认写入。软件会自动按日期对应列、逐格回读校验。</div></div>
           </div>
         </div>
       </div>
@@ -1153,7 +1138,7 @@ function renderHelp() {
           <h3>四步完成自动填表</h3>
           <p>第一次使用按这个顺序操作，之后每天只需要第 3、4 步。</p>
           <div class="help-list">
-            <div class="help-item"><div class="n">1</div><div><h4>配置个人金山文档</h4><p>一次性的准备：在金山文档 AirScript 编辑器新建脚本、粘贴软件提供的桥接脚本，生成脚本令牌并复制 webhook 链接，填到「WPS 配置」保存。无需企业 WPS、无需开放平台应用。</p></div></div>
+            <div class="help-item"><div class="n">1</div><div><h4>登录个人金山文档</h4><p>一次性的准备：在「WPS 配置」点「登录金山文档」，在内置窗口扫码登录一次个人账号即可。会话保存在本机，之后不用再登录，也不用复制代码、建脚本或生成令牌；无需企业 WPS。</p></div></div>
             <div class="help-item"><div class="n">2</div><div><h4>设置填表方案</h4><p>在「填表方案」粘贴在线表格链接并点击「解析并读取」。软件会识别日期表头（如 12月22日）和指标行（如 官旗消耗），勾选你要填的行并保存。不同链接、不同表格可以保存成多个方案。</p></div></div>
             <div class="help-item"><div class="n">3</div><div><h4>生成模板并填写</h4><p>在「模板与回填」选择日期（支持一次生成多天），点击「生成 Excel 模板」。打开生成的 .xlsx，只需在「数值」列填数；日期已预填，改动日期就能把数据填到别的日期列。</p></div></div>
             <div class="help-item"><div class="n">4</div><div><h4>导入预览并写入</h4><p>回到「模板与回填」上传填好的模板。软件读取在线表头，把每个日期映射到对应列并列出预览；确认无误后点击「确认写入」，写入后会自动逐格回读校验。</p></div></div>
@@ -1188,13 +1173,13 @@ function renderHelp() {
       <div>
         <div class="help-card card">
           <h3>常见问题</h3>
-          <div class="faq-item"><h4>提示「脚本令牌无效 / 401」怎么办？</h4><p>脚本令牌可能已失效或被重新生成。到 AirScript 编辑器点「脚本令牌」重新生成并复制，填到「WPS 配置」保存即可。</p></div>
-          <div class="faq-item"><h4>提示「找不到脚本或文件 / 404」？</h4><p>webhook 链接可能复制不全或脚本被删除。在脚本编辑器左侧脚本列表「更多 → 复制链接」重新复制完整链接，填入后保存。</p></div>
-          <div class="faq-item"><h4>提示「没有权限」或写入失败？</h4><p>请确认生成脚本令牌的金山文档账号对目标在线表格有编辑权限；目标表格需为金山文档在线表格（不是本地文件或仅能查看的分享链接）。</p></div>
-          <div class="faq-item"><h4>需要每个表格都放一次脚本吗？</h4><p>不需要。建议新建「我的脚本」，放一次桥接脚本后，就能通过链接打开并读写你账号下有权限的任意个人在线表格。</p></div>
+          <div class="faq-item"><h4>需要企业 WPS 或开放平台应用吗？</h4><p>都不需要。软件用的是你自己的个人金山文档账号，在内置窗口登录一次即可，不用营业执照、AppID、AppSecret，也不用复制代码或生成令牌。</p></div>
+          <div class="faq-item"><h4>提示「还没有登录」或 401 / 403 怎么办？</h4><p>登录状态可能已过期。到「WPS 配置」点「退出登录」后再点「登录金山文档」重新扫码登录，然后点「刷新登录状态」或「测试连接」即可。</p></div>
+          <div class="faq-item"><h4>提示「没有权限」或写入失败？</h4><p>请确认登录的金山文档账号对目标在线表格有编辑权限；目标表格需为金山文档在线表格（不是本地文件或仅能查看的分享链接）。</p></div>
+          <div class="faq-item"><h4>提示「接口尚未对齐」怎么办？</h4><p>金山文档网页端接口会随版本调整。到「WPS 配置 → 首次接入 / 接口自检」点「打开目标表格并采集」，等页面完整显示后关闭，再点「采集接口日志」把日志发给开发者适配即可，你不需要懂技术细节。</p></div>
           <div class="faq-item"><h4>为什么导入后提示缺少日期列？</h4><p>说明模板里的日期在在线表头里找不到。请检查在线表头是否是「12月23日」「2026-12-23」「12/23」这类可识别格式，或者在线表格是否还没有添加该日期列。</p></div>
           <div class="faq-item"><h4>写入后显示「回读不一致」？</h4><p>可能是数值格式差异（如百分比、四舍五入）或在线表格有公式/格式影响显示。结果页会列出具体单元格、期望值和回读值，按提示检查即可；有问题的数据可以修正后重新导入。</p></div>
-          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和加密后的脚本令牌保存在本机用户目录。软件只会通过你配置的 webhook 调用你自己的 AirScript 脚本来读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
+          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和登录会话都保存在本机用户目录。软件只以你自己的登录态读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
           <div class="faq-item"><h4>软件怎么检查和安装更新？</h4><p>安装版启动后会自动到 GitHub Releases 检查新版本，发现后在后台下载；下载完成右上角会出现「重启更新」按钮，点击后软件退出、自动安装并重新打开，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动点「检查更新」，或关闭自动检查。</p></div>
         </div>
 
@@ -1249,30 +1234,9 @@ function renderAll() {
 
 function renderModal() {
   const root = document.getElementById('modal-root');
-  const m = state.scriptModal || state.modal;
+  const m = state.modal;
   if (!m) {
     root.innerHTML = '';
-    return;
-  }
-  if (state.scriptModal) {
-    const src = state.airscriptSource || '正在读取脚本代码…';
-    root.innerHTML = `
-    <div class="modal-backdrop">
-      <div class="modal">
-        <div class="modal-head">
-          <div><h3>${icon('code')}填表侠 · AirScript 桥接脚本</h3></div>
-          <button class="modal-close" data-action="cancel-auth">${icon('x')}</button>
-        </div>
-        <div class="script-modal-body">
-          <p class="desc">在金山文档「效率 → 高级开发 → AirScript 脚本编辑器」里新建脚本（建议选「我的脚本」），把下面代码<b>全选替换</b>粘贴进去并保存。只需做这一次，之后所有个人表格都复用它。</p>
-          <textarea class="textarea mono script-code-box" readonly spellcheck="false">${esc(src)}</textarea>
-        </div>
-        <div class="modal-foot">
-          <button class="btn btn-ghost" data-action="cancel-auth">关闭</button>
-          <button class="btn btn-primary" data-action="copy-script">${icon('copy')}复制脚本代码</button>
-        </div>
-      </div>
-    </div>`;
     return;
   }
   // 通用确认弹窗
@@ -1559,7 +1523,7 @@ async function handleTemplateFile(filePath) {
   const scheme = getWbScheme();
   if (!scheme) return;
   if (!isConnected()) {
-    toast('请先配置 AirScript 连接，再导入模板。', 'info');
+    toast('请先登录个人金山文档，再导入模板。', 'info');
     await navigate('settings');
     return;
   }
@@ -1617,13 +1581,7 @@ async function doWrite() {
  * ============================================================ */
 
 function settingsDraftDirty() {
-  const d = state.settingsDraft;
-  const s = state.settings;
-  return (
-    !!String(d.scriptToken || '').trim() ||
-    String(d.webhookUrl || '').trim() !== String(s.webhookUrl || '') ||
-    String(d.apiBase || '').trim().replace(/\/+$/, '') !== String(s.apiBase || '').replace(/\/+$/, '')
-  );
+  return String(state.settingsDraft.apiBase || '').trim().replace(/\/+$/, '') !== String(state.settings.apiBase || '').replace(/\/+$/, '');
 }
 
 async function saveSettingsFlow(silent = false) {
@@ -1631,25 +1589,19 @@ async function saveSettingsFlow(silent = false) {
   state.settingsSaving = true;
   if (!silent) renderView();
   try {
-    const d = state.settingsDraft;
-    const payload = {
-      webhookUrl: String(d.webhookUrl || '').trim(),
-      apiBase: String(d.apiBase || '').trim(),
-    };
-    if (String(d.scriptToken || '').trim()) payload.scriptToken = String(d.scriptToken).trim();
-    const s = await window.api.saveSettings(payload);
+    const s = await window.api.saveSettings({ apiBase: String(state.settingsDraft.apiBase || '').trim() });
     applyServerState(s);
     syncSettingsDraft();
     state.settingsSaving = false;
     if (!silent) {
       renderAll();
-      toast('连接配置已保存。' + (state.settings.webhookUrl && state.settings.hasScriptToken ? '接下来可以点「测试连接」。' : ''), 'success');
+      toast('设置已保存。', 'success');
     }
     return true;
   } catch (err) {
     state.settingsSaving = false;
     if (!silent) renderView();
-    toast(err.message || '保存配置失败', 'error');
+    toast(err.message || '保存设置失败', 'error');
     return false;
   }
 }
@@ -2132,7 +2084,7 @@ const ACTIONS = {
   async 'pick-template'() {
     if (state.wb.previewLoading || state.wb.writing) return;
     if (!isConnected()) {
-      toast('请先配置 AirScript 连接，再导入模板。', 'info');
+      toast('请先登录个人金山文档，再导入模板。', 'info');
       await navigate('settings');
       return;
     }
@@ -2217,52 +2169,76 @@ const ACTIONS = {
     }
   },
 
-  async 'toggle-secret'() {
-    state.showSecret = !state.showSecret;
-    renderView();
-  },
-
   async 'save-settings'() {
     await saveSettingsFlow(false);
   },
 
-  async 'show-script'() {
+  async 'start-login'() {
     try {
-      if (!state.airscriptSource) {
-        const res = await window.api.getScript();
-        state.airscriptSource = res.source || '';
-      }
-      state.scriptModal = {};
-      renderModal();
+      await window.api.startLogin();
+      toast('已打开登录窗口，请在窗口中扫码或输入账号登录个人金山文档；登录成功后窗口会自动关闭。', 'info', '登录中');
     } catch (err) {
-      toast(err.message || '读取脚本失败', 'error');
+      toast(err.message || '打开登录窗口失败', 'error');
     }
   },
 
-  async 'copy-script'() {
-    const src = state.airscriptSource || '';
-    await copyText(src, '脚本代码已复制，粘贴到 AirScript 编辑器即可');
-  },
-
-  async 'cancel-auth'() {
-    state.scriptModal = null;
-    renderModal();
-    renderAll();
-  },
-
-  async 'clear-auth'() {
-    const ok = await showConfirm({ title: '清空连接配置？', message: '清空后需要重新填写 webhook 链接与脚本令牌。本机保存的方案、模板和记录不会受影响。', confirmText: '清空配置', cancelText: '取消', danger: true });
-    if (!ok) return;
+  async 'refresh-login'() {
     try {
-      const s = await window.api.clearAuth();
-      applyServerState(s);
-      syncSettingsDraft();
+      const res = await window.api.refreshLogin();
+      if (res && res.state) applyServerState(res.state);
       state.testResult = null;
       renderAll();
-      toast('已清空连接配置。', 'success');
+      toast(res && res.loggedIn ? '登录状态有效，可以开始填表。' : '尚未检测到登录状态，请重新扫码登录。', res && res.loggedIn ? 'success' : 'error');
     } catch (err) {
-      toast(err.message || '清空失败', 'error');
+      toast(err.message || '刷新登录状态失败', 'error');
     }
+  },
+
+  async 'logout'() {
+    const ok = await showConfirm({ title: '退出金山文档登录？', message: '退出后需要重新扫码登录才能读写在线表格。本机保存的方案、模板和执行记录不会受影响。', confirmText: '退出登录', cancelText: '取消', danger: true });
+    if (!ok) return;
+    try {
+      const s = await window.api.logout();
+      applyServerState(s);
+      state.testResult = null;
+      state.probeInfo = null;
+      renderAll();
+      toast('已退出登录。', 'success');
+    } catch (err) {
+      toast(err.message || '退出登录失败', 'error');
+    }
+  },
+
+  async 'open-sheet-probe'() {
+    try {
+      const scheme = getScheme(state.wb.schemeId) || state.schemes.find((s) => s.linkUrl) || null;
+      const linkUrl = (scheme && scheme.linkUrl) || '';
+      if (!linkUrl) {
+        toast('请先在「填表方案」里填好一个在线表格链接，再点采集。', 'error');
+        return;
+      }
+      await window.api.openSheetForProbe(linkUrl);
+      toast('已打开目标表格。等页面完整显示表格内容后直接关闭该窗口，再点「采集接口日志」。', 'info', '采集接口');
+    } catch (err) {
+      toast(err.message || '打开表格失败', 'error');
+    }
+  },
+
+  async 'get-probe'() {
+    try {
+      const info = await window.api.getProbeSummary();
+      state.probeInfo = info;
+      renderView();
+      toast(`已采集 ${info.total} 条请求、${info.endpoints.length} 个接口。`, 'success');
+    } catch (err) {
+      toast(err.message || '采集失败', 'error');
+    }
+  },
+
+  async 'copy-probe'() {
+    const info = state.probeInfo;
+    if (!info) return;
+    await copyText(JSON.stringify(info, null, 2), '接口日志摘要已复制，发给开发者即可完成适配');
   },
 
   async 'test-connection'() {

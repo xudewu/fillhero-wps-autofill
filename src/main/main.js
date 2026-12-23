@@ -4,8 +4,8 @@ const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu } = requir
 const path = require('path');
 const fs = require('fs');
 const { Store, createCipher } = require('./store');
-const { WpsClient, makeError, parseWebhook } = require('./wps');
-const { AIRSCRIPT_SOURCE } = require('../shared/airscript');
+const { WpsClient, makeError } = require('./wps');
+const { KdocsSession } = require('./session');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
 const { autoUpdater } = require('electron-updater');
@@ -15,6 +15,7 @@ const isDev = !app.isPackaged;
 
 let mainWindow = null;
 let store = null;
+let kdocsSession = null;
 let wps = null;
 let fillService = null;
 let updater = null;
@@ -61,10 +62,18 @@ function handle(channel, fn) {
 
 function getPublicState() {
   const publicState = store.getPublicState();
+  const sessionState = kdocsSession ? kdocsSession.getState() : { loggedIn: false, probeCount: 0 };
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   return {
     ...publicState,
+    auth: {
+      ...publicState.auth,
+      loggedIn: !!sessionState.loggedIn,
+      authorized: !!sessionState.loggedIn,
+      configured: !!sessionState.loggedIn,
+      probeCount: sessionState.probeCount,
+    },
     update: updater ? updater.getState() : null,
     app: {
       version: app.getVersion(),
@@ -82,13 +91,6 @@ function registerIpc() {
 
   handle('settings:save', async (payload) => {
     const patch = {};
-    if (typeof payload.webhookUrl === 'string') {
-      const webhookUrl = payload.webhookUrl.trim();
-      if (webhookUrl && !parseWebhook(webhookUrl)) {
-        throw makeError('config', 'webhook 链接格式不正确，请从脚本编辑器侧边栏「更多 → 复制链接」重新复制完整链接。');
-      }
-      patch.webhookUrl = webhookUrl;
-    }
     if (typeof payload.apiBase === 'string') {
       const apiBase = payload.apiBase.trim();
       let u;
@@ -102,20 +104,62 @@ function registerIpc() {
       }
       patch.apiBase = apiBase || 'https://www.kdocs.cn';
     }
-    if (typeof payload.scriptToken === 'string') patch.scriptToken = payload.scriptToken;
-    if (payload.clearScriptToken === true) patch.clearScriptToken = true;
     if (typeof payload.autoCheckUpdates === 'boolean') patch.autoCheckUpdates = payload.autoCheckUpdates;
-
+    if (payload.endpoints !== undefined) {
+      if (payload.endpoints && typeof payload.endpoints !== 'object') {
+        throw makeError('config', '接口映射格式不正确。');
+      }
+      patch.endpoints = payload.endpoints;
+    }
     store.updateSettings(patch);
+    if (wps && typeof wps.setEndpoints === 'function') {
+      wps.setEndpoints(store.getSettingsInternal().endpoints);
+    }
     return getPublicState();
   });
 
-  handle('settings:clearAuth', async () => {
-    store.updateSettings({ clearScriptToken: true, webhookUrl: '' });
+  /* ---------------- 内嵌登录与会话 ---------------- */
+
+  handle('login:getState', async () => ({
+    ...(kdocsSession ? kdocsSession.getState() : { loggedIn: false }),
+    state: getPublicState(),
+  }));
+
+  handle('login:start', async () => {
+    if (!kdocsSession) throw makeError('auth', '登录模块尚未就绪，请稍后重试。');
+    kdocsSession.startLogin();
+    return kdocsSession.getState();
+  });
+
+  handle('login:refresh', async () => {
+    if (!kdocsSession) return { loggedIn: false };
+    const loggedIn = await kdocsSession.isLoggedIn();
+    store.setLoginState(loggedIn);
+    return { ...kdocsSession.getState(), state: getPublicState() };
+  });
+
+  handle('login:logout', async () => {
+    if (!kdocsSession) return getPublicState();
+    await kdocsSession.logout();
+    store.setLoginState(false);
     return getPublicState();
   });
 
-  handle('settings:getScript', async () => ({ source: AIRSCRIPT_SOURCE }));
+  handle('login:openSheet', async (payload) => {
+    if (!kdocsSession) throw makeError('auth', '登录模块尚未就绪。');
+    const linkUrl = String(payload.linkUrl || '').trim();
+    if (!linkUrl) throw makeError('config', '请先填写一个在线表格链接。');
+    kdocsSession.openSheetForProbe(linkUrl);
+    return kdocsSession.getState();
+  });
+
+  handle('login:getProbe', async () => {
+    if (!kdocsSession) return { total: 0, endpoints: [] };
+    for (const w of Array.from(kdocsSession.windows)) {
+      await kdocsSession.drainProbe(w).catch(() => {});
+    }
+    return kdocsSession.getProbeSummary();
+  });
 
   handle('auth:test', async () => {
     const result = await fillService.testConnection();
@@ -369,7 +413,22 @@ function bootstrap() {
   fs.mkdirSync(userDataDir, { recursive: true });
   const cipher = createCipher(safeStorage);
   store = new Store({ dir: userDataDir, cipher });
-  wps = new WpsClient({ store });
+  kdocsSession = new KdocsSession({
+    userDataDir,
+    onStateChange: (st) => {
+      try {
+        store.setLoginState(!!st.loggedIn);
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('auth:status', st);
+      } catch (_) {
+        /* ignore */
+      }
+    },
+  });
+  wps = new WpsClient({
+    store,
+    sessionProvider: kdocsSession,
+    endpoints: store.getSettingsInternal().endpoints,
+  });
   fillService = new FillService({ wps, store });
   updater = new UpdateManager({
     app,

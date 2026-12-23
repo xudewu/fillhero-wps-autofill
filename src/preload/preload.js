@@ -18,9 +18,25 @@ contextBridge.exposeInMainWorld('api', {
   getState: () => call('app:getState'),
 
   saveSettings: (payload) => call('settings:save', payload),
-  clearAuth: () => call('settings:clearAuth'),
-  getScript: () => call('settings:getScript'),
   testConnection: () => call('auth:test'),
+
+  getLoginState: () => call('login:getState'),
+  startLogin: () => call('login:start'),
+  refreshLogin: () => call('login:refresh'),
+  logout: () => call('login:logout'),
+  openSheetForProbe: (linkUrl) => call('login:openSheet', { linkUrl }),
+  getProbeSummary: () => call('login:getProbe'),
+  onLoginStatus: (cb) => {
+    const listener = (_event, st) => {
+      try {
+        cb(st);
+      } catch (_) {
+        /* ignore */
+      }
+    };
+    ipcRenderer.on('auth:status', listener);
+    return () => ipcRenderer.removeListener('auth:status', listener);
+  },
 
   analyzeScheme: (payload) => call('scheme:analyze', payload),
   saveScheme: (scheme) => call('scheme:save', scheme),

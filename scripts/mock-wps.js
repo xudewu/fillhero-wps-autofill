@@ -1,11 +1,10 @@
 'use strict';
 
 /**
- * 开发期界面验收用的本地 Mock AirScript 服务（不参与打包）。
+ * 开发期界面验收用的本地 Mock 金山文档网页接口服务（不参与打包）。
  * 用法：node scripts/mock-wps.js [port]
  * 环境变量 WPS_API_BASE=http://127.0.0.1:<port> 启动 Electron 即可联调；
- * 在软件「WPS 配置」里填任意 webhook（如 https://www.kdocs.cn/api/v3/ide/file/FILE_DEMO/script/SCRIPT_DEMO/sync_task）
- * 与脚本令牌 MOCK_TOKEN。
+ * 需要让会话提供者返回包含 wps_sid= 的 Cookie（界面联调时可用 FILLHERO_MOCK_LOGIN=1 触发）。
  */
 const http = require('http');
 
@@ -32,10 +31,6 @@ function send(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-function scriptResult(res, obj) {
-  return send(res, 200, { data: { result: JSON.stringify(obj), logs: [] }, error: '', status: 'finished' });
-}
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   let raw = '';
@@ -48,56 +43,54 @@ const server = http.createServer(async (req, res) => {
       body = null;
     }
   }
-  if (req.headers['airscript-token'] !== 'MOCK_TOKEN') {
-    return send(res, 401, { error: 'invalid AirScript-Token' });
+  if (!String(req.headers.cookie || '').includes('wps_sid=')) {
+    return send(res, 401, { error: 'login required' });
   }
-  if (!/^\/api\/v3\/ide\/file\/[^/]+\/script\/[^/]+\/sync_task$/.test(url.pathname)) {
-    return send(res, 404, { error: 'not found' });
-  }
-  const argv = (body && body.Context && body.Context.argv) || {};
-  const cmd = String(argv.cmd || '');
+  const m = url.pathname.match(/^\/api\/v3\/office\/file\/([^/]+)\/sheets(?:\/([^/]+)\/cells)?$/);
+  if (!m) return send(res, 404, { error: 'not found' });
+  const [, fileId, sheetId] = m;
+  if (!fileId) return send(res, 404, { error: 'no file' });
 
-  if (cmd === 'ping') return scriptResult(res, { ok: true, engine: 'AirScript' });
-  if (cmd === 'sheets') {
-    return scriptResult(res, {
-      ok: true,
-      sheets: [
-        {
-          sheetId: 1,
-          name: 'Sheet1',
-          index: 1,
-          hidden: false,
-          empty: false,
-          maxRow: 5,
-          maxCol: 11,
-          activeArea: { row_from: 0, row_to: 4, col_from: 0, col_to: 10 },
-        },
-      ],
+  if (!sheetId) {
+    return send(res, 200, {
+      data: {
+        sheets: [
+          {
+            sheetId: 1,
+            name: 'Sheet1',
+            index: 1,
+            hidden: false,
+            empty: false,
+            maxRow: 5,
+            maxCol: 11,
+            activeArea: { row_from: 0, row_to: 4, col_from: 0, col_to: 10 },
+          },
+        ],
+      },
     });
   }
-  if (cmd === 'range') {
-    const rFrom = Number(argv.rowFrom);
-    const rTo = Number(argv.rowTo);
-    const cFrom = Number(argv.colFrom);
-    const cTo = Number(argv.colTo);
-    const cells = [];
-    for (let r = rFrom; r <= rTo; r++) {
-      for (let c = cFrom; c <= cTo; c++) {
-        const v = getCell(r + 1, c + 1);
-        if (v !== undefined && v !== '') cells.push({ row: r, col: c, row_from: r, col_from: c, text: v, original: v });
-      }
-    }
-    return scriptResult(res, { ok: true, cells });
-  }
-  if (cmd === 'update') {
-    const items = Array.isArray(argv.cells) ? argv.cells : [];
+
+  if (Array.isArray(body && body.cells)) {
+    const items = body.cells;
     for (const it of items) setCell(Number(it.row) + 1, Number(it.col) + 1, it.value);
     console.log(`[mock] update ${items.length} cells`);
-    return scriptResult(res, { ok: true, written: items.length });
+    return send(res, 200, { ok: true, written: items.length });
   }
-  return scriptResult(res, { ok: false, error: 'unknown cmd' });
+
+  const rFrom = Number(body && body.rowFrom !== undefined ? body.rowFrom : 0);
+  const rTo = Number(body && body.rowTo !== undefined ? body.rowTo : rFrom);
+  const cFrom = Number(body && body.colFrom !== undefined ? body.colFrom : 0);
+  const cTo = Number(body && body.colTo !== undefined ? body.colTo : cFrom);
+  const cells = [];
+  for (let r = rFrom; r <= rTo; r++) {
+    for (let c = cFrom; c <= cTo; c++) {
+      const v = getCell(r + 1, c + 1);
+      if (v !== undefined && v !== '') cells.push({ row: r, col: c, text: v, original: v });
+    }
+  }
+  return send(res, 200, { data: { cells } });
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`[mock] AirScript mock listening on http://127.0.0.1:${port}`);
+  console.log(`[mock] kdocs web-session mock listening on http://127.0.0.1:${port}`);
 });

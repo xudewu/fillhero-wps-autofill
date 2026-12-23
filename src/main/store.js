@@ -6,9 +6,9 @@ const crypto = require('crypto');
 const { buildSeedScheme } = require('../shared/seed');
 
 const DEFAULT_SETTINGS = {
-  webhookUrl: '',
   apiBase: 'https://www.kdocs.cn',
   autoCheckUpdates: true,
+  endpoints: null,
 };
 
 function createCipher(safeStorage) {
@@ -59,18 +59,13 @@ class Store {
     return {
       version: 1,
       settings: {
-        webhookUrl: '',
-        scriptTokenEnc: '',
         apiBase: DEFAULT_SETTINGS.apiBase,
         autoCheckUpdates: true,
+        endpoints: null,
       },
       auth: {
-        accessTokenEnc: '',
-        refreshTokenEnc: '',
-        expiresAt: 0,
-        refreshExpiresAt: 0,
-        authorizedAt: 0,
-        tokenType: 'bearer',
+        loggedIn: false,
+        loggedInAt: 0,
       },
       schemes: [buildSeedScheme()],
       history: [],
@@ -85,10 +80,14 @@ class Store {
         const raw = fs.readFileSync(this.file, 'utf8');
         const parsed = JSON.parse(raw);
         const def = this.defaults();
+        const settings = { ...def.settings, ...(parsed.settings || {}) };
+        // 迁移：移除旧 AirScript 配置字段
+        delete settings.webhookUrl;
+        delete settings.scriptTokenEnc;
         this.data = {
           ...def,
           ...parsed,
-          settings: { ...def.settings, ...(parsed.settings || {}) },
+          settings,
           auth: { ...def.auth, ...(parsed.auth || {}) },
           schemes: Array.isArray(parsed.schemes) ? parsed.schemes : def.schemes,
           history: Array.isArray(parsed.history) ? parsed.history : [],
@@ -122,98 +121,50 @@ class Store {
   getSettingsPublic() {
     const s = this.data.settings;
     return {
-      webhookUrl: s.webhookUrl || '',
       apiBase: s.apiBase || DEFAULT_SETTINGS.apiBase,
-      hasScriptToken: !!s.scriptTokenEnc,
       autoCheckUpdates: s.autoCheckUpdates !== false,
+      hasCustomEndpoints: !!(s.endpoints && typeof s.endpoints === 'object'),
     };
   }
 
   getSettingsInternal() {
     const s = this.data.settings;
     return {
-      webhookUrl: (s.webhookUrl || '').trim(),
-      scriptToken: this.cipher.decrypt(s.scriptTokenEnc),
       apiBase: (s.apiBase || DEFAULT_SETTINGS.apiBase).trim().replace(/\/+$/, ''),
       autoCheckUpdates: s.autoCheckUpdates !== false,
+      endpoints: s.endpoints && typeof s.endpoints === 'object' ? s.endpoints : null,
     };
   }
 
   updateSettings(patch = {}) {
     const s = this.data.settings;
-    if (typeof patch.webhookUrl === 'string') s.webhookUrl = patch.webhookUrl.trim();
     if (typeof patch.apiBase === 'string') s.apiBase = (patch.apiBase.trim() || DEFAULT_SETTINGS.apiBase).replace(/\/+$/, '');
-    if (typeof patch.scriptToken === 'string' && patch.scriptToken.trim() !== '') {
-      s.scriptTokenEnc = this.cipher.encrypt(patch.scriptToken.trim());
-    }
-    if (patch.clearScriptToken === true) s.scriptTokenEnc = '';
     if (typeof patch.autoCheckUpdates === 'boolean') s.autoCheckUpdates = patch.autoCheckUpdates;
+    if (patch.endpoints !== undefined) s.endpoints = patch.endpoints || null;
     this.save();
     return this.getSettingsPublic();
   }
 
-  /* ---------------- 授权 ---------------- */
-
-  getAuthInternal() {
-    const a = this.data.auth;
-    return {
-      accessToken: this.cipher.decrypt(a.accessTokenEnc),
-      refreshToken: this.cipher.decrypt(a.refreshTokenEnc),
-      expiresAt: Number(a.expiresAt) || 0,
-      refreshExpiresAt: Number(a.refreshExpiresAt) || 0,
-      authorizedAt: Number(a.authorizedAt) || 0,
-      tokenType: a.tokenType || 'bearer',
-    };
-  }
+  /* ---------------- 登录态 ---------------- */
 
   getAuthPublic() {
-    const s = this.data.settings;
-    const authorized = !!(s.webhookUrl && s.scriptTokenEnc);
+    const a = this.data.auth || {};
+    const loggedIn = !!a.loggedIn;
     return {
-      authorized,
-      configured: authorized,
+      loggedIn,
+      authorized: loggedIn,
+      configured: loggedIn,
+      loggedInAt: Number(a.loggedInAt) || 0,
     };
   }
 
-  setAuthFromTokenResponse(res) {
-    const now = Date.now();
-    const a = this.data.auth;
-    if (res.access_token) {
-      a.accessTokenEnc = this.cipher.encrypt(res.access_token);
-      a.expiresAt = now + (Number(res.expires_in) || 7200) * 1000;
-    }
-    if (res.refresh_token) {
-      a.refreshTokenEnc = this.cipher.encrypt(res.refresh_token);
-      if (res.refresh_expires_in) {
-        a.refreshExpiresAt = now + (Number(res.refresh_expires_in) || 0) * 1000;
-      } else if (!a.refreshExpiresAt) {
-        a.refreshExpiresAt = now + 365 * 86400 * 1000;
-      }
-    }
-    a.authorizedAt = now;
-    a.tokenType = res.token_type || 'bearer';
-    this.save();
-  }
-
-  setManualToken(token) {
-    const now = Date.now();
-    const a = this.data.auth;
-    a.accessTokenEnc = this.cipher.encrypt(String(token || '').trim());
-    a.expiresAt = now + 7200 * 1000;
-    a.authorizedAt = now;
-    this.save();
-  }
-
-  clearAuth(save = true) {
+  setLoginState(loggedIn) {
     this.data.auth = {
-      accessTokenEnc: '',
-      refreshTokenEnc: '',
-      expiresAt: 0,
-      refreshExpiresAt: 0,
-      authorizedAt: 0,
-      tokenType: 'bearer',
+      loggedIn: !!loggedIn,
+      loggedInAt: loggedIn ? Date.now() : 0,
     };
-    if (save) this.save();
+    this.save();
+    return this.getAuthPublic();
   }
 
   /* ---------------- 方案 ---------------- */

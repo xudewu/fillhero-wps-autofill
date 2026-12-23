@@ -9,19 +9,17 @@ const path = require('path');
 const ExcelJS = require('exceljs');
 
 const { Store } = require('../src/main/store');
-const { WpsClient, parseWebhook } = require('../src/main/wps');
+const { WpsClient, DEFAULT_ENDPOINTS } = require('../src/main/wps');
 const { FillService, analyzeScheme, generateTemplateFile, parseTemplateFile } = require('../src/main/templateService');
 const { buildExampleScheme } = require('../src/shared/seed');
-const { AIRSCRIPT_SOURCE } = require('../src/shared/airscript');
 
-const TEST_TOKEN = 'test-airscript-token';
-const TEST_WEBHOOK = 'https://www.kdocs.cn/api/v3/ide/file/FILE1/script/SCRIPT1/sync_task';
+const TEST_COOKIE = 'wps_sid=test-session-abcdef; uid=12345678';
 
-/** 模拟金山文档 AirScript 同步执行接口，网格模型与真实脚本一致（1-based 单元格，0-based argv） */
-class MockAirScript {
+/** 模拟已登录会话下的金山文档网页端读写接口 */
+class MockWebSession {
   constructor() {
     this.grid = new Map();
-    this.invalidToken = false;
+    this.invalidCookie = false;
     this.forceUpdateError = false;
     this.calls = [];
     this.setCell(1, 2, '12月22日');
@@ -65,14 +63,6 @@ class MockAirScript {
     res.end(body);
   }
 
-  scriptResult(res, obj, status = 200) {
-    return this.send(res, status, {
-      data: { result: JSON.stringify(obj), logs: [] },
-      error: '',
-      status: 'finished',
-    });
-  }
-
   async handle(req, res) {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -85,56 +75,56 @@ class MockAirScript {
       }
     }
     const url = new URL(req.url, this.base);
-    const m = url.pathname.match(/^\/api\/v3\/ide\/file\/([^/]+)\/script\/([^/]+)\/sync_task$/);
-    if (req.method !== 'POST' || !m) return this.send(res, 404, { error: 'not found' });
-    if (req.headers['airscript-token'] !== TEST_TOKEN || this.invalidToken) {
-      return this.send(res, 401, { error: 'invalid AirScript-Token' });
-    }
-    const argv = (body && body.Context && body.Context.argv) || {};
-    this.calls.push(argv);
-    const cmd = String(argv.cmd || '');
+    this.calls.push({ method: req.method, path: url.pathname, cookie: req.headers.cookie || '' });
 
-    if (cmd === 'ping') return this.scriptResult(res, { ok: true, engine: 'AirScript' });
-    if (cmd === 'sheets') {
-      return this.scriptResult(res, {
-        ok: true,
-        sheets: [
-          {
-            sheetId: 1,
-            name: 'Sheet1',
-            index: 1,
-            hidden: false,
-            empty: false,
-            maxRow: 5,
-            maxCol: 11,
-            activeArea: { row_from: 0, row_to: 4, col_from: 0, col_to: 10 },
-          },
-        ],
+    if (!String(req.headers.cookie || '').includes('wps_sid=') || this.invalidCookie) {
+      return this.send(res, 401, { error: 'login required' });
+    }
+    const m = url.pathname.match(/^\/api\/v3\/office\/file\/([^/]+)\/sheets(?:\/([^/]+)\/cells)?$/);
+    if (!m) return this.send(res, 404, { error: 'not found' });
+    const [, fileId, sheetId] = m;
+    if (!fileId) return this.send(res, 404, { error: 'no file' });
+
+    if (!sheetId) {
+      return this.send(res, 200, {
+        data: {
+          sheets: [
+            {
+              sheetId: 1,
+              name: 'Sheet1',
+              index: 1,
+              hidden: false,
+              empty: false,
+              maxRow: 5,
+              maxCol: 11,
+              activeArea: { row_from: 0, row_to: 4, col_from: 0, col_to: 10 },
+            },
+          ],
+        },
       });
     }
-    if (cmd === 'range') {
-      const rFrom = Number(argv.rowFrom);
-      const rTo = Number(argv.rowTo);
-      const cFrom = Number(argv.colFrom);
-      const cTo = Number(argv.colTo);
-      const cells = [];
-      for (let r = rFrom; r <= rTo; r++) {
-        for (let c = cFrom; c <= cTo; c++) {
-          const v = this.getCell(r + 1, c + 1);
-          if (v !== undefined && v !== '') {
-            cells.push({ row: r, col: c, row_from: r, col_from: c, text: v, original: v });
-          }
+
+    if (Array.isArray(body && body.cells)) {
+      if (this.forceUpdateError) return this.send(res, 500, { error: 'mock update failure' });
+      const items = body.cells;
+      for (const it of items) this.setCell(Number(it.row) + 1, Number(it.col) + 1, it.value);
+      return this.send(res, 200, { ok: true, written: items.length });
+    }
+
+    const rFrom = Number(body && body.rowFrom !== undefined ? body.rowFrom : 0);
+    const rTo = Number(body && body.rowTo !== undefined ? body.rowTo : rFrom);
+    const cFrom = Number(body && body.colFrom !== undefined ? body.colFrom : 0);
+    const cTo = Number(body && body.colTo !== undefined ? body.colTo : cFrom);
+    const cells = [];
+    for (let r = rFrom; r <= rTo; r++) {
+      for (let c = cFrom; c <= cTo; c++) {
+        const v = this.getCell(r + 1, c + 1);
+        if (v !== undefined && v !== '') {
+          cells.push({ row: r, col: c, text: v, original: v });
         }
       }
-      return this.scriptResult(res, { ok: true, cells });
     }
-    if (cmd === 'update') {
-      if (this.forceUpdateError) return this.send(res, 500, { error: 'mock update failure' });
-      const items = Array.isArray(argv.cells) ? argv.cells : [];
-      for (const it of items) this.setCell(Number(it.row) + 1, Number(it.col) + 1, it.value);
-      return this.scriptResult(res, { ok: true, written: items.length });
-    }
-    return this.scriptResult(res, { ok: false, error: 'unknown cmd' });
+    return this.send(res, 200, { data: { cells } });
   }
 }
 
@@ -147,17 +137,24 @@ let tmp;
 let store;
 let wps;
 let service;
+let loggedIn = true;
+
+const sessionProvider = {
+  isLoggedIn: async () => loggedIn,
+  getCookieHeader: async () => TEST_COOKIE,
+};
 
 test.before(async () => {
-  mock = new MockAirScript();
+  loggedIn = true;
+  mock = new MockWebSession();
   const base = await mock.start();
   process.env.WPS_API_BASE = base;
   tmp = tempDir();
   store = new Store({ dir: path.join(tmp, 'userdata') });
   store.data.schemes = [];
   store.saveScheme({ ...buildExampleScheme(), linkUrl: 'https://www.kdocs.cn/l/DEMOlink12345', fileId: 'FILE1' });
-  store.updateSettings({ webhookUrl: TEST_WEBHOOK, scriptToken: TEST_TOKEN });
-  wps = new WpsClient({ store });
+  store.setLoginState(true);
+  wps = new WpsClient({ store, sessionProvider });
   service = new FillService({ wps, store });
 });
 
@@ -166,22 +163,38 @@ test.after(async () => {
   await mock.close();
 });
 
-test('内置 AirScript 脚本包含必要命令与 openFile 调用', () => {
-  assert.match(AIRSCRIPT_SOURCE, /KSDrive\.openFile/);
-  assert.match(AIRSCRIPT_SOURCE, /cmd === 'sheets'/);
-  assert.match(AIRSCRIPT_SOURCE, /cmd === 'range'/);
-  assert.match(AIRSCRIPT_SOURCE, /cmd === 'update'/);
-  assert.match(AIRSCRIPT_SOURCE, /Context\.argv/);
+test('默认网页接口候选包含工作表、读取与写入', () => {
+  assert.ok(DEFAULT_ENDPOINTS.sheets.some((p) => p.includes('/sheets')));
+  assert.ok(DEFAULT_ENDPOINTS.range.some((p) => p.includes('/cells')));
+  assert.ok(DEFAULT_ENDPOINTS.update.some((p) => p.includes('/cells')));
 });
 
-test('parseWebhook 能解析脚本编辑器复制的 webhook 链接', () => {
-  const p = parseWebhook(TEST_WEBHOOK);
-  assert.deepEqual(p, { fileId: 'FILE1', scriptId: 'SCRIPT1' });
-  assert.equal(parseWebhook('https://www.kdocs.cn/api/v3/ide/file/F2/script/S9/task').scriptId, 'S9');
-  assert.equal(parseWebhook('not a webhook'), null);
+test('未登录时给出明确的中文登录提示', async () => {
+  const dir = tempDir();
+  const s = new Store({ dir });
+  const client = new WpsClient({
+    store: s,
+    sessionProvider: { isLoggedIn: async () => false, getCookieHeader: async () => '' },
+  });
+  await assert.rejects(
+    () => client.ensureAccessToken(),
+    (err) => err.kind === 'auth' && /登录金山文档/.test(err.message)
+  );
 });
 
-test('analyzeScheme 能识别真实结构：10 个日期列 + 4 个指标行', async () => {
+test('会话失效（401）时返回中文鉴权错误', async () => {
+  mock.invalidCookie = true;
+  try {
+    await assert.rejects(
+      () => wps.getSheets('FILE1'),
+      (err) => err.kind === 'auth' && /登录状态已失效/.test(err.message)
+    );
+  } finally {
+    mock.invalidCookie = false;
+  }
+});
+
+test('analyzeScheme 能识别结构：10 个日期列 + 4 个指标行', async () => {
   const res = await analyzeScheme(wps, { linkUrl: 'https://www.kdocs.cn/l/DEMOlink12345' });
   assert.equal(res.worksheetName, 'Sheet1');
   assert.equal(res.dateColumns.length, 10);
@@ -192,7 +205,7 @@ test('analyzeScheme 能识别真实结构：10 个日期列 + 4 个指标行', a
     ['2:指标A消耗', '3:指标A成交', '4:指标B消耗', '5:指标B成交']
   );
   assert.equal(res.warnings.length, 0);
-  assert.equal(mock.calls[mock.calls.length - 1].link, 'https://www.kdocs.cn/l/DEMOlink12345');
+  assert.ok(mock.calls.some((c) => String(c.cookie).includes('wps_sid=')));
 });
 
 test('模板生成 → 填写 → 解析 → 预览 → 写入 → 回读校验', async () => {
@@ -302,25 +315,6 @@ test('日期跨年时按模板完整日期匹配带年份的表头', async () =>
   assert.equal(preview.summary.writeCount, 1);
   assert.equal(preview.cells[0].cellRef, 'C2');
   assert.equal(preview.cells[0].date, '2025-12-23');
-});
-
-test('缺少脚本令牌时给出明确中文提示', async () => {
-  const dir = tempDir();
-  const s = new Store({ dir });
-  s.updateSettings({ webhookUrl: TEST_WEBHOOK });
-  const client = new WpsClient({ store: s });
-  await assert.rejects(() => client.runScript({ cmd: 'ping' }), /脚本令牌/);
-});
-
-test('脚本令牌无效时返回中文鉴权错误', async () => {
-  const dir = tempDir();
-  const s = new Store({ dir });
-  s.updateSettings({ webhookUrl: TEST_WEBHOOK, scriptToken: 'wrong-token' });
-  const client = new WpsClient({ store: s });
-  await assert.rejects(
-    () => client.runScript({ cmd: 'ping' }),
-    (err) => err.kind === 'auth' && /脚本令牌无效/.test(err.message)
-  );
 });
 
 test('写入接口 5xx 时返回失败且不误报成功', async () => {
