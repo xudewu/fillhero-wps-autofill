@@ -1,0 +1,26 @@
+# 依赖与构建产物
+node_modules/
+dist/
+out/
+*.tgz
+
+# 本机专用的预置方案（包含真实文档链接，不进入公开仓库）
+src/shared/seed.local.js
+
+# 由 npm run icon 生成的图标二进制（CI 构建前自动生成）
+assets/icon.png
+assets/icon.ico
+
+# 测试与界面验收临时产物
+_ui/
+_shots/
+_testprofile/
+_research/
+*.log
+*.tmp
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

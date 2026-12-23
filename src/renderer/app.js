@@ -1,0 +1,2554 @@
+'use strict';
+
+/* ============================================================
+ * 图标与基础工具
+ * ============================================================ */
+
+const ICONS = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  download: '<path d="M12 4v12M7.5 11.5L12 16l4.5-4.5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.9-3M4 5v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3M20 19v-4h-4"/>',
+  trash: '<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6.5 7l.8 12a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7"/><path d="M10 11v5M14 11v5"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  checkCircle: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16.2 9.5"/>',
+  alert: '<path d="M12 3.5L2.8 19a1.5 1.5 0 0 0 1.3 2.2h15.8a1.5 1.5 0 0 0 1.3-2.2z"/><path d="M12 9v4.5M12 17v.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M3 14.5h18M9 4v16M15 4v16"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+  key: '<path d="M15 7a4 4 0 1 1-3.9 5H4v3h2v2h3v-2h2.1A4 4 0 0 0 15 7z"/><circle cx="16" cy="10" r="1" fill="currentColor" stroke="none"/>',
+  book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5z"/><path d="M9 8h7M9 11.5h5"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  shield: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6z"/><path d="M8.7 12l2.3 2.3 4.4-4.5"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-3 3.7M6.2 7.6A16 16 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+  save: '<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3M8 21v-6h8v6"/>',
+  edit: '<path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  duplicate: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  zap: '<path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
+  bolt: '<path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/>',
+};
+
+function icon(name, cls = '') {
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function clone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function parseYmd(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return { y, m: mo, d };
+}
+
+function ymdKey(dt) {
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function addDays(key, n) {
+  const p = parseYmd(key);
+  if (!p) return key;
+  return ymdKey(new Date(Date.UTC(p.y, p.m - 1, p.d + n)));
+}
+
+function diffDays(startKey, endKey) {
+  const a = parseYmd(startKey);
+  const b = parseYmd(endKey);
+  if (!a || !b) return 0;
+  return Math.round((Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(a.y, a.m - 1, a.d)) / 86400000);
+}
+
+function fmtDateTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtDate(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function fmtRelative(ts) {
+  if (!ts) return '—';
+  const diff = Date.now() - ts;
+  if (diff < 60000) return '刚刚';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+  return fmtDateTime(ts);
+}
+
+function isSameLocalDay(ts, todayKey) {
+  return fmtDate(ts) === todayKey;
+}
+
+function colLetter(col) {
+  let n = Number(col);
+  if (!Number.isInteger(n) || n < 1) return '?';
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch (_) {
+    return url || '未填写链接';
+  }
+}
+
+/* ============================================================
+ * 全局状态
+ * ============================================================ */
+
+const state = {
+  view: 'dashboard',
+  app: { version: '1.0.0', today: '' },
+  settings: { appId: '', redirectUri: '', scopes: '', apiBase: '', hasAppSecret: false },
+  auth: { authorized: false, hasAccessToken: false, hasRefreshToken: false, expiresAt: 0, refreshExpiresAt: 0, authorizedAt: 0, accessExpired: false },
+  schemes: [],
+  history: [],
+  update: null,
+
+  activeSchemeId: null,
+  schemeDraft: null,
+  schemeDirty: false,
+  schemeAnalyzing: false,
+  schemeSaving: false,
+  schemeAnalyzeError: '',
+
+  wb: {
+    schemeId: null,
+    startDate: '',
+    endDate: '',
+    generating: false,
+    genResult: null,
+    preview: null,
+    previewLoading: false,
+    writing: false,
+    result: null,
+    error: '',
+    errorKind: '',
+  },
+
+  settingsDraft: { appId: '', appSecret: '', redirectUri: '', scopes: '', apiBase: '', manualToken: '' },
+  settingsDirty: false,
+  showSecret: false,
+  settingsSaving: false,
+  authStarting: false,
+  testing: false,
+  testResult: null,
+  authModal: null,
+  modal: null,
+  historyFilter: 'all',
+};
+
+let toastSeq = 0;
+
+/* ============================================================
+ * 启动
+ * ============================================================ */
+
+async function boot() {
+  try {
+    const s = await window.api.getState();
+    applyServerState(s);
+    const today = state.app.today || fmtDate(Date.now());
+    state.wb.startDate = today;
+    state.wb.endDate = today;
+    if (state.schemes.length) {
+      state.activeSchemeId = state.schemes[0].id;
+      selectDraft(state.schemes[0]);
+      state.wb.schemeId = state.schemes[0].id;
+    }
+    syncSettingsDraft();
+    renderAll();
+    if (window.api.onUpdateStatus) {
+      window.api.onUpdateStatus((st) => handleUpdateStatus(st));
+    }
+  } catch (err) {
+    document.getElementById('view').innerHTML = `<div class="page"><div class="banner error">${icon('alert')} 应用初始化失败：${esc(err.message || err)}</div></div>`;
+  }
+}
+
+function applyServerState(s) {
+  if (!s) return;
+  state.app = s.app || state.app;
+  state.settings = s.settings || state.settings;
+  state.auth = s.auth || state.auth;
+  state.schemes = Array.isArray(s.schemes) ? s.schemes : [];
+  state.history = Array.isArray(s.history) ? s.history : [];
+  if (s.update) state.update = s.update;
+}
+
+async function refreshServerState() {
+  const s = await window.api.getState();
+  applyServerState(s);
+  return s;
+}
+
+function syncSettingsDraft() {
+  const s = state.settings;
+  state.settingsDraft = {
+    appId: s.appId || '',
+    appSecret: '',
+    redirectUri: s.redirectUri || 'http://127.0.0.1:53682/callback',
+    scopes: s.scopes || 'kso.sheets.readwrite,kso.file_link.readwrite',
+    apiBase: s.apiBase || 'https://openapi.wps.cn',
+    manualToken: '',
+  };
+  state.settingsDirty = false;
+}
+
+function selectDraft(scheme) {
+  const d = clone(scheme);
+  d._snapshotLink = String(scheme.linkUrl || '').trim();
+  d._snapshotFileId = String(scheme.fileId || '').trim();
+  d._warnings = [];
+  d._isNew = false;
+  state.schemeDraft = d;
+  state.schemeDirty = false;
+  state.schemeAnalyzeError = '';
+}
+
+function getScheme(id) {
+  return state.schemes.find((s) => s.id === id) || null;
+}
+
+function getWbScheme() {
+  return getScheme(state.wb.schemeId);
+}
+
+function enabledRowsOf(scheme) {
+  return ((scheme && scheme.rows) || []).filter((r) => r.enabled !== false && String(r.label || '').trim());
+}
+
+function getNested(obj, path) {
+  return path.split('.').reduce((o, k) => (o === null || o === undefined ? undefined : o[k]), obj);
+}
+
+function setNested(obj, path, value) {
+  const keys = path.split('.');
+  let cur = obj;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const k = keys[i];
+    if (cur[k] === undefined || cur[k] === null) cur[k] = /^\d+$/.test(keys[i + 1]) ? [] : {};
+    cur = cur[k];
+  }
+  cur[keys[keys.length - 1]] = value;
+}
+
+function syncDraftSnapshotFields(draft) {
+  draft._snapshotLink = String(draft.linkUrl || '').trim();
+  draft._snapshotFileId = String(draft.fileId || '').trim();
+}
+
+/* ============================================================
+ * 渲染：侧栏 / 顶栏
+ * ============================================================ */
+
+function renderSidebar() {
+  document.querySelectorAll('#nav .nav-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.view === state.view);
+  });
+  const auth = state.auth;
+  const dot = document.getElementById('status-dot');
+  const title = document.getElementById('status-title');
+  const sub = document.getElementById('status-sub');
+  dot.classList.toggle('on', !!auth.authorized);
+  if (auth.authorized) {
+    title.textContent = 'WPS 已连接';
+    if (auth.accessExpired && auth.hasRefreshToken) sub.textContent = '凭证将自动刷新';
+    else if (auth.expiresAt) sub.textContent = `凭证有效至 ${fmtDate(auth.expiresAt)}`;
+    else sub.textContent = '已授权';
+  } else {
+    title.textContent = 'WPS 未连接';
+    sub.textContent = '点击完成配置与授权';
+  }
+  const upd = state.update;
+  document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.1.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
+}
+
+const VIEW_META = {
+  dashboard: { title: '工作台', sub: '把 Excel 里的数据，一键填进在线表格。' },
+  schemes: { title: '填表方案', sub: '一个方案对应一张在线表格：设置要填的行，之后就能反复生成模板、导入回填。' },
+  workbench: { title: '模板与回填', sub: '生成模板 → 填写数据 → 导入预览 → 一键写入，日期会自动对应到在线表格的列。' },
+  history: { title: '执行记录', sub: '查看模板生成、数据回填和授权操作的历史记录。' },
+  settings: { title: 'WPS 配置', sub: '配置 WPS 开放平台应用凭证并完成账号授权，凭证只保存在本机。' },
+  help: { title: '使用帮助', sub: '几分钟了解完整流程、模板规则和常见问题。' },
+};
+
+/* ============================================================
+ * 软件更新（检查更新 / 自动更新）
+ * ============================================================ */
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(0)} KB`;
+  return `${(v / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function updateBadge() {
+  const u = state.update;
+  if (!u || !u.enabled) return '';
+  switch (u.status) {
+    case 'downloaded':
+      return `<button class="btn btn-teal btn-sm" data-action="install-update" title="新版本 v${esc(u.version)} 已下载，点击重启并安装">${icon('download')}重启更新 v${esc(u.version)}</button>`;
+    case 'downloading':
+      return `<button class="btn btn-soft btn-sm" disabled title="正在后台下载新版本">${icon('refresh')}正在下载更新 ${Number(u.percent) || 0}%</button>`;
+    case 'available':
+      return `<button class="btn btn-soft btn-sm" disabled>${icon('download')}发现新版本 v${esc(u.version)}</button>`;
+    case 'checking':
+      return `<button class="btn btn-ghost btn-sm" disabled>${icon('refresh')}检查更新中…</button>`;
+    default:
+      return '';
+  }
+}
+
+function updateStatusText(u) {
+  switch (u.status) {
+    case 'disabled':
+      return '当前是开发模式或免安装运行，只有安装版才支持自动更新。';
+    case 'checking':
+      return '正在检查新版本…';
+    case 'available':
+      return `发现新版本 v${u.version}，正在准备下载…`;
+    case 'downloading':
+      return `正在后台下载新版本 v${u.version}… ${Number(u.percent) || 0}%`;
+    case 'downloaded':
+      return `新版本 v${u.version} 已下载完成，重启软件即可自动安装。`;
+    case 'not-available':
+      return `当前已是最新版本 v${u.currentVersion}${u.checkedAt ? `（${fmtDateTime(u.checkedAt)} 检查）` : ''}。`;
+    case 'error':
+      return u.error || '检查更新失败，请稍后重试。';
+    default:
+      return '尚未检查更新。软件启动后会自动检查。';
+  }
+}
+
+function renderUpdatePanel() {
+  const u = state.update || { status: 'idle', currentVersion: state.app.version || '', enabled: false, autoCheck: true };
+  const status = u.status;
+  const tone = status === 'error' ? 'error' : status === 'downloaded' || status === 'not-available' ? 'success' : status === 'disabled' ? 'warn' : 'info';
+  const busy = status === 'checking' || status === 'downloading';
+  const canInstall = status === 'downloaded';
+  const canCheck = u.enabled && !busy && status !== 'downloaded';
+  const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
+  const progress = status === 'downloading' || status === 'available'
+    ? `<div class="update-progress"><div class="update-progress-bar" style="width:${pct}%"></div></div>
+       <div class="update-progress-meta"><span>${status === 'available' ? '准备下载…' : `已下载 ${pct}%`}</span><span>${u.total ? `${fmtBytes(u.transferred)} / ${fmtBytes(u.total)}${u.bytesPerSecond ? ` · ${fmtBytes(u.bytesPerSecond)}/s` : ''}` : ''}</span></div>`
+    : '';
+  const notes = status === 'downloaded' || status === 'available'
+    ? (u.releaseNotes ? `<div class="update-notes"><b>更新内容</b><div>${esc(u.releaseNotes).slice(0, 600)}</div></div>` : '')
+    : '';
+  return `
+    <div class="update-current">
+      <span class="update-ver">v${esc(u.currentVersion || state.app.version || '')}</span>
+      <span class="update-ver-sub">当前版本${u.feed ? ` · 更新源 GitHub · ${esc(u.feed.owner)}/${esc(u.feed.repo)}` : ''}</span>
+    </div>
+    <div class="banner ${tone} update-banner">${icon(status === 'error' ? 'alert' : status === 'downloaded' ? 'checkCircle' : status === 'downloading' || status === 'checking' ? 'refresh' : 'info')}<div class="flex-1">${esc(updateStatusText(u))}</div></div>
+    ${progress}
+    ${notes}
+    <div class="update-actions">
+      <button class="btn btn-primary btn-sm" data-action="check-update" ${canCheck ? '' : 'disabled'}>${icon('refresh')}${busy ? '检查中…' : '检查更新'}</button>
+      ${canInstall ? `<button class="btn btn-teal btn-sm" data-action="install-update">${icon('download')}立即重启安装</button>` : ''}
+      ${u.releaseUrl ? `<button class="btn btn-ghost btn-sm" data-action="open-release">${icon('external')}发布页</button>` : ''}
+    </div>
+    <label class="update-auto"><input type="checkbox" data-change="auto-check-update" ${u.autoCheck ? 'checked' : ''} ${u.enabled ? '' : 'disabled'}> 启动时自动检查并后台下载更新</label>`;
+}
+
+function handleUpdateStatus(st) {
+  if (!st) return;
+  const prev = state.update || {};
+  state.update = st;
+  if (st.status === 'downloaded' && prev.status !== 'downloaded') {
+    toast(`新版本 v${st.version} 已下载完成，点击右上角「重启更新」即可安装。`, 'success');
+  } else if (st.status === 'error' && prev.status !== 'error' && st.manual) {
+    toast(st.error || '检查更新失败', 'error');
+  }
+  renderSidebar();
+  renderTopbar();
+  const panel = document.getElementById('update-panel');
+  if (panel) panel.innerHTML = renderUpdatePanel();
+}
+
+function renderTopbar() {
+  const meta = VIEW_META[state.view] || VIEW_META.dashboard;
+  const auth = state.auth;
+  let actions = updateBadge() + `<button class="btn btn-ghost btn-sm" data-action="goto" data-view="settings"><span class="status-dot ${auth.authorized ? 'on' : ''}" style="width:8px;height:8px;box-shadow:none;background:${auth.authorized ? '#0fa97f' : '#e6a23c'}"></span>${auth.authorized ? 'WPS 已连接' : 'WPS 未连接'}</button>`;
+  if (state.view === 'dashboard' || state.view === 'schemes') {
+    actions += `<button class="btn btn-primary" data-action="new-scheme">${icon('plus')}新建方案</button>`;
+  } else if (state.view === 'workbench') {
+    actions += `<button class="btn btn-ghost" data-action="goto" data-view="history">${icon('clock')}执行记录</button>`;
+  } else if (state.view === 'history' && state.history.length) {
+    actions += `<button class="btn btn-ghost" data-action="clear-history">${icon('trash')}清空记录</button>`;
+  } else if (state.view === 'help') {
+    actions += `<button class="btn btn-ghost" data-action="open-wps-open">${icon('external')}WPS 开放平台</button>`;
+  }
+  document.getElementById('topbar').innerHTML = `
+    <div>
+      <h1 class="page-title">${esc(meta.title)}</h1>
+      <p class="page-sub">${esc(meta.sub)}</p>
+    </div>
+    <div class="top-actions">${actions}</div>`;
+}
+
+/* ============================================================
+ * 渲染：工作台
+ * ============================================================ */
+
+function renderDashboard() {
+  const auth = state.auth;
+  const today = state.app.today || fmtDate(Date.now());
+  const schemes = state.schemes;
+  const writeHistory = state.history.filter((h) => h.type === 'write' && h.status === 'success');
+  const todayWrites = writeHistory.filter((h) => isSameLocalDay(h.time, today));
+  const cellsToday = todayWrites.reduce((sum, h) => sum + (Number(h.count) || 0), 0);
+  const lastWrite = writeHistory[0] || null;
+  const templateCount = state.history.filter((h) => h.type === 'template').length;
+
+  const cards = schemes.slice(0, 4).map((s) => {
+    const rows = enabledRowsOf(s).length;
+    const dates = (s.dateColumns || []).length;
+    return `
+      <div class="scheme-card">
+        <div class="scheme-card-top">
+          <div class="scheme-avatar">${icon('table')}</div>
+          <div class="flex-1">
+            <h4 class="truncate">${esc(s.name)}</h4>
+            <div class="scheme-link truncate">${esc(hostOf(s.linkUrl))}${s.linkUrl && s.linkUrl.length > 42 ? '…' : ''}</div>
+          </div>
+          <span class="pill ${rows ? 'teal' : 'amber'}">${rows ? `已选 ${rows} 行` : '未设置行'}</span>
+        </div>
+        <div class="scheme-meta">
+          <span class="meta-chip">${icon('table')}工作表 ${esc(s.worksheetName || '未设置')}</span>
+          <span class="meta-chip">${icon('layers')}${rows} 个指标行</span>
+          <span class="meta-chip">${icon('calendar')}${dates} 列日期</span>
+        </div>
+        <div class="scheme-card-foot">
+          <button class="btn btn-soft btn-sm" data-action="goto-workbench" data-id="${esc(s.id)}" data-mode="generate">${icon('download')}生成模板</button>
+          <button class="btn btn-ghost btn-sm" data-action="goto-workbench" data-id="${esc(s.id)}" data-mode="import">${icon('upload')}导入填表</button>
+          <span class="spacer"></span>
+          <button class="btn btn-link" data-action="goto-scheme" data-id="${esc(s.id)}">编辑方案</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  const listHtml = schemes.length
+    ? `<div class="scheme-cards">${cards}</div>${schemes.length > 4 ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-ghost btn-sm" data-action="goto" data-view="schemes">查看全部 ${schemes.length} 个方案 ${icon('arrowRight')}</button></div>` : ''}`
+    : `<div class="empty-state">
+         <div class="empty-icon">${icon('table')}</div>
+         <h4>还没有填表方案</h4>
+         <p>新建一个方案，粘贴金山文档链接，勾选要填的行。之后就能反复生成模板、导入数据并自动回填。</p>
+         <button class="btn btn-primary" data-action="new-scheme">${icon('plus')}新建第一个方案</button>
+       </div>`;
+
+  const tipHtml = auth.authorized
+    ? `<div class="mini-tip"><strong>WPS 已连接。</strong>访问凭证到期会自动刷新；如果 365 天内没有使用刷新凭证，需要回到「WPS 配置」重新授权一次。</div>`
+    : `<div class="mini-tip"><strong>还差一步：连接 WPS。</strong>生成模板不需要授权；导入预览和写入在线表格前，需要先到「WPS 配置」填写 AppID / AppSecret 并完成授权。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去配置 WPS →</button></div>`;
+
+  const lastWriteText = lastWrite ? fmtRelative(lastWrite.time) : '—';
+  const lastWriteHint = lastWrite ? `${lastWrite.schemeName || ''} · ${lastWrite.summary || ''}` : '完成第一次回填后会显示在这里';
+
+  return `
+  <div class="page">
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="hero-eyebrow">WPS AUTO-FILL WORKBENCH</div>
+        <h2>把 Excel 里的数据，<br>稳稳填进在线表格。</h2>
+        <p>设置好要填的行，一键生成模板；填完数据导入，按日期自动对应列、预览确认后写入，并逐格回读校验。</p>
+        <div class="hero-actions">
+          <button class="btn btn-primary btn-lg" data-action="hero-start">${icon('download')}生成填报模板</button>
+          <button class="btn btn-hero-ghost btn-lg" data-action="hero-import">${icon('upload')}导入填好的模板</button>
+        </div>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="art-card">
+          <div class="art-row head"><span>指标</span><span>12/22</span><span>12/23</span><span>12/24</span></div>
+          <div class="art-row"><span class="metric">官旗消耗</span><span class="cell filled"></span><span class="cell hot"></span><span class="cell filled"></span></div>
+          <div class="art-row"><span class="metric">官旗成交</span><span class="cell filled"></span><span class="cell filled deep"></span><span class="cell"></span></div>
+          <div class="art-row"><span class="metric">专卖店消耗</span><span class="cell"></span><span class="cell filled"></span><span class="cell filled"></span></div>
+          <div class="art-row"><span class="metric">专卖店成交</span><span class="cell filled"></span><span class="cell filled"></span><span class="cell"></span></div>
+        </div>
+        <div class="art-chip chip-a">2026-12-23 <span style="color:#93a5c2">→</span> C 列</div>
+        <div class="art-chip chip-b"><span class="chip-dot"></span>已回填并校验 12 格</div>
+      </div>
+    </section>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-icon blue">${icon('table')}</div>
+        <div class="flex-1">
+          <div class="stat-label">填表方案</div>
+          <div class="stat-value">${schemes.length}<small>个</small></div>
+          <div class="stat-hint">${schemes.length ? '可随时切换不同链接与表格' : '点击新建你的第一个方案'}</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon ${auth.authorized ? 'teal' : 'amber'}">${icon(auth.authorized ? 'shield' : 'key')}</div>
+        <div class="flex-1">
+          <div class="stat-label">WPS 授权</div>
+          <div class="stat-value" style="font-size:19px">${auth.authorized ? '已连接' : '未连接'}</div>
+          <div class="stat-hint">${auth.authorized ? (auth.expiresAt ? `访问凭证有效至 ${fmtDate(auth.expiresAt)}` : '授权有效') : '需要配置应用凭证并授权'}</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon violet">${icon('upload')}</div>
+        <div class="flex-1">
+          <div class="stat-label">今日已回填</div>
+          <div class="stat-value">${cellsToday}<small>格</small></div>
+          <div class="stat-hint">${todayWrites.length ? `成功写入 ${todayWrites.length} 次` : '今天还没有写入记录'}</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon ${lastWrite ? 'teal' : 'blue'}">${icon('clock')}</div>
+        <div class="flex-1">
+          <div class="stat-label">最近写入</div>
+          <div class="stat-value" style="font-size:19px">${esc(lastWriteText)}</div>
+          <div class="stat-hint" title="${esc(lastWriteHint)}">${esc(lastWriteHint)}</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dash-grid">
+      <div>
+        <div class="section-head">
+          <h3>我的填表方案<span class="hint">${schemes.length ? `共 ${schemes.length} 个 · 已生成模板 ${templateCount} 次` : '还没有方案'}</span></h3>
+          ${schemes.length ? `<button class="btn btn-link" data-action="goto" data-view="schemes">管理全部 ${icon('arrowRight')}</button>` : ''}
+        </div>
+        ${listHtml}
+      </div>
+      <div class="steps-card card">
+        <h3>三步完成一次回填</h3>
+        <p>设置一次，之后每天只需填模板、导入。</p>
+        <div class="how-step">
+          <div class="how-num">1</div>
+          <div class="how-body"><strong>选方案 · 设好要填的行</strong><span>粘贴在线表格链接，自动识别日期表头和数据行，勾选要填的指标。</span></div>
+        </div>
+        <div class="how-step">
+          <div class="how-num">2</div>
+          <div class="how-body"><strong>生成模板 · 填入数值</strong><span>选择日期（支持一次生成多天），在 Excel 模板的「数值」列填写数据。</span></div>
+        </div>
+        <div class="how-step">
+          <div class="how-num">3</div>
+          <div class="how-body"><strong>导入 · 预览 · 写入并校验</strong><span>模板里的日期自动匹配在线列，预览确认后写入，再逐格回读校验。</span></div>
+        </div>
+        ${tipHtml}
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 渲染：填表方案
+ * ============================================================ */
+
+function renderSchemes() {
+  if (!state.schemes.length && !state.schemeDraft) {
+    return `
+    <div class="page">
+      <div class="empty-state" style="padding:64px 24px">
+        <div class="empty-icon">${icon('table')}</div>
+        <h4>还没有填表方案</h4>
+        <p>一个方案对应一张在线表格。粘贴金山文档链接，勾选要填的行，保存后即可生成模板并自动回填。</p>
+        <button class="btn btn-primary btn-lg" data-action="new-scheme">${icon('plus')}新建第一个方案</button>
+      </div>
+    </div>`;
+  }
+  const d = state.schemeDraft;
+  const listItems = state.schemes.map((s) => {
+    const active = d && d.id && s.id === d.id;
+    return `
+      <button class="scheme-item ${active ? 'active' : ''}" data-action="select-scheme" data-id="${esc(s.id)}">
+        <div class="scheme-item-name">${esc(s.name)}</div>
+        <div class="scheme-item-meta"><span>${esc(s.worksheetName || '未设置工作表')}</span><span class="dot"></span><span>${enabledRowsOf(s).length} 行</span><span class="dot"></span><span>${(s.dateColumns || []).length} 列日期</span></div>
+      </button>`;
+  }).join('');
+
+  const left = `
+    <div class="scheme-list-card card">
+      <div class="scheme-list-head"><span>方案列表 · ${state.schemes.length}</span><button class="btn btn-soft btn-sm" data-action="new-scheme">${icon('plus')}新建</button></div>
+      <div class="scheme-list">${listItems || '<div class="muted" style="font-size:12px;padding:12px 6px">暂无已保存方案</div>'}</div>
+    </div>`;
+
+  if (!d) {
+    return `<div class="page"><div class="schemes-layout">${left}<div class="editor-card card"><div class="empty-state" style="border:none"><div class="empty-icon">${icon('edit')}</div><h4>选择一个方案开始编辑</h4><p>或点击左上角「新建」创建一个新方案。</p></div></div></div></div>`;
+  }
+
+  const isNew = !d.id;
+  const hasSnapshot = !!d.loadedAt;
+  const dates = d.dateColumns || [];
+  const rows = d.rows || [];
+  const enabledCount = rows.filter((r) => r.enabled !== false && String(r.label || '').trim()).length;
+  const warnings = d._warnings || [];
+
+  const rowsHtml = rows.length
+    ? rows.map((r, i) => `
+        <tr class="${r.enabled === false ? 'disabled' : ''}">
+          <td class="col-check"><label class="check"><input type="checkbox" data-change="row-enabled" data-index="${i}" ${r.enabled !== false ? 'checked' : ''}></label></td>
+          <td class="col-rowno"><input type="number" min="1" class="input sm" data-bind="schemeDraft.rows.${i}.row" data-number="1" value="${esc(r.row)}" title="在线表格中的行号（从 1 开始）"></td>
+          <td><input type="text" class="input sm row-label-input" data-bind="schemeDraft.rows.${i}.label" value="${esc(r.label)}" placeholder="指标名称，需与在线表格一致"></td>
+          <td class="col-type">
+            <select class="select sm" data-change="row-type" data-index="${i}">
+              <option value="number" ${r.type !== 'text' ? 'selected' : ''}>数值</option>
+              <option value="text" ${r.type === 'text' ? 'selected' : ''}>文本</option>
+            </select>
+          </td>
+          <td class="col-del"><button class="icon-btn" data-action="remove-row" data-index="${i}" title="删除这一行">${icon('trash')}</button></td>
+        </tr>`).join('')
+    : '';
+
+  const snapshotHtml = hasSnapshot
+    ? `
+      <div class="info-strip">
+        <span>文件 ID：<b class="mono">${esc(d.fileId ? d.fileId.slice(0, 18) + (d.fileId.length > 18 ? '…' : '') : '—')}</b></span>
+        <span>工作表：<b>${esc(d.worksheetName || '—')}</b></span>
+        <span>最近解析：<b>${esc(fmtDateTime(d.loadedAt))}</b></span>
+        ${d.fileId ? `<button class="btn btn-link" style="margin-left:auto;padding:0" data-action="copy-text" data-text="${esc(d.fileId)}">${icon('copy')}复制文件 ID</button>` : ''}
+      </div>`
+    : `<div class="banner info">${icon('info')}<div>粘贴在线表格链接后点击「解析并读取」，软件会自动读取工作表、识别日期表头和指标行。${d.fileId ? '' : '也可以直接填写文件 ID 跳过链接解析。'}</div></div>`;
+
+  const warningsHtml = warnings.length
+    ? `<div class="banner warn mt-14">${icon('alert')}<div>${warnings.map((w) => esc(w)).join('<br>')}</div></div>`
+    : '';
+
+  const datesHtml = dates.length
+    ? `<div class="date-chips">${dates.map((dc) => `<span class="date-chip"><b>${colLetter(dc.col)}</b>${esc(dc.header)}</span>`).join('')}</div>`
+    : hasSnapshot
+      ? `<div class="banner warn">${icon('alert')}<div>没有识别到日期列。请确认「表头所在行」是否正确，表头格式支持 12月22日、2026-12-22、12/22 等；修改后可点击「刷新工作表结构」。</div></div>`
+      : `<div class="banner info">${icon('info')}<div>解析在线表格后，这里会列出识别到的日期列，例如「B 12月22日」。模板里的日期就是靠这些表头匹配列的。</div></div>`;
+
+  const sheetOptions = (d.sheets && d.sheets.length ? d.sheets : d.worksheetName ? [{ name: d.worksheetName }] : []).map((s) => `<option value="${esc(s.name)}" ${s.name === d.worksheetName ? 'selected' : ''}>${esc(s.name)}${s.hidden ? '（隐藏）' : ''}</option>`).join('');
+
+  return `
+  <div class="page">
+    <div class="schemes-layout">
+      ${left}
+      <div class="editor-card card">
+        <div class="editor-title-row">
+          <div>
+            <h3>${isNew ? '新建填表方案' : '编辑方案'}</h3>
+            <div class="muted" id="dirty-label" style="font-size:12px;margin-top:4px">${state.schemeDirty ? '有未保存的修改' : (isNew ? '填写信息后点击「保存方案」' : '修改后请点击「保存方案」')}</div>
+          </div>
+          <div class="row">
+            ${!isNew ? `<button class="btn btn-ghost btn-sm" data-action="duplicate-scheme" data-id="${esc(d.id)}">${icon('duplicate')}复制方案</button>` : ''}
+            ${!isNew ? `<button class="btn btn-danger-soft btn-sm" data-action="delete-scheme" data-id="${esc(d.id)}" data-name="${esc(d.name)}">${icon('trash')}删除</button>` : ''}
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <div class="editor-section-title"><span class="step-mini">1</span>方案与在线表格</div>
+          <div class="form-grid">
+            <div class="field">
+              <label>方案名称</label>
+              <input type="text" class="input" data-bind="schemeDraft.name" value="${esc(d.name)}" placeholder="例如：每日经营数据回填" maxlength="60">
+            </div>
+            <div class="field">
+              <label>工作表</label>
+              <select class="select" data-change="scheme-sheet" ${sheetOptions ? '' : 'disabled'}>
+                ${sheetOptions || '<option value="">解析后选择工作表</option>'}
+              </select>
+            </div>
+            <div class="field span-2">
+              <label>在线表格链接 <span class="optional">金山文档 / WPS 云文档分享链接</span></label>
+              <div class="input-group">
+                <input type="text" class="input" data-bind="schemeDraft.linkUrl" data-change="scheme-link" value="${esc(d.linkUrl)}" placeholder="https://www.kdocs.cn/l/xxxxxxxx" spellcheck="false">
+                <button class="btn btn-primary" data-action="analyze-link" ${state.schemeAnalyzing ? 'disabled' : ''}>
+                  ${state.schemeAnalyzing ? `<span class="spinner"></span>读取中…` : `${icon('refresh')}解析并读取`}
+                </button>
+              </div>
+              <div class="help">支持 https://www.kdocs.cn/l/xxxx 形式的链接。修改链接后会自动清空旧的解析结果，需要重新解析。</div>
+            </div>
+            <div class="field span-2">
+              <label>文件 ID <span class="optional">可选 · 链接解析失败或不想申请链接权限时直接填写</span></label>
+              <input type="text" class="input mono" data-bind="schemeDraft.fileId" data-change="scheme-fileid" value="${esc(d.fileId)}" placeholder="粘贴云文档 file_id；填写后将直接读取该文件" spellcheck="false">
+              <div class="help">链接末尾的 /l/xxxx 是分享 ID，不是文件 ID。首次解析链接后软件会自动填入；如果应用没有 kso.file_link.readwrite 权限，可以在这里手动填写 file_id 再点击「解析并读取」。</div>
+            </div>
+          </div>
+          <div class="mt-14">${snapshotHtml}</div>
+          ${state.schemeAnalyzeError ? `<div class="banner error mt-14">${icon('alert')}<div>${esc(state.schemeAnalyzeError)}</div></div>` : ''}
+          ${warningsHtml}
+        </div>
+
+        <div class="editor-section">
+          <div class="editor-section-title"><span class="step-mini">2</span>表头与日期列<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">表头行和指标列改变后会自动重新读取</span></div>
+          <div class="form-grid three">
+            <div class="field">
+              <label>表头所在行</label>
+              <input type="number" min="1" max="100" class="input" data-bind="schemeDraft.headerRow" data-number="1" data-change="scheme-structure" value="${esc(d.headerRow)}">
+              <div class="help">日期表头所在的 Excel 行号，例如第 1 行。</div>
+            </div>
+            <div class="field">
+              <label>指标名称所在列</label>
+              <input type="number" min="1" max="100" class="input" data-bind="schemeDraft.labelCol" data-number="1" data-change="scheme-structure" value="${esc(d.labelCol)}">
+              <div class="help">行标题所在列号：A=1、B=2、C=3…</div>
+            </div>
+            <div class="field">
+              <label>同步在线结构</label>
+              <button class="btn btn-ghost" data-action="refresh-sheet" ${state.schemeAnalyzing || (!d.linkUrl && !d.fileId) ? 'disabled' : ''}>${state.schemeAnalyzing ? `<span class="spinner"></span>读取中…` : `${icon('refresh')}刷新工作表结构`}</button>
+              <div class="help">重新读取表头与数据行，保留已勾选行和类型。</div>
+            </div>
+          </div>
+          <div class="mt-14">
+            <div class="field"><label>识别到的日期列 <span class="optional">${dates.length ? `共 ${dates.length} 列` : ''}</span></label></div>
+            ${datesHtml}
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <div class="editor-section-title"><span class="step-mini">3</span>要填的行<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">只有勾选的行会出现在模板里</span></div>
+          ${rows.length ? `
+          <div class="rows-wrap">
+            <div class="rows-scroll">
+              <table class="rows-table">
+                <thead><tr><th class="col-check"></th><th class="col-rowno">在线行号</th><th>指标名称（与在线表格保持一致）</th><th class="col-type">数据类型</th><th class="col-del"></th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+          <div class="row between mt-8">
+            <button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}添加一行</button>
+            <span class="muted" style="font-size:12px">已勾选 <b style="color:var(--primary-700)">${enabledCount}</b> / ${rows.length} 行</span>
+          </div>` : `
+          <div class="banner info">${icon('info')}<div>还没有数据行。解析在线表格后会自动识别指标名称列里的行；也可以点击下方按钮手动添加。</div></div>
+          <div class="mt-14"><button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}手动添加一行</button></div>`}
+        </div>
+
+        <div class="editor-foot">
+          <div class="left">${isNew ? '保存后会出现在左侧方案列表和工作台中。' : `最后保存：${esc(fmtDateTime(d.updatedAt))}`}</div>
+          <div class="right">
+            ${!isNew ? `<button class="btn btn-ghost" data-action="reset-scheme">还原修改</button>` : ''}
+            <button class="btn btn-primary" data-action="save-scheme" ${state.schemeSaving ? 'disabled' : ''}>${state.schemeSaving ? `<span class="spinner"></span>保存中…` : `${icon('save')}保存方案`}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 渲染：模板与回填
+ * ============================================================ */
+
+function wbDateInfo(scheme) {
+  const start = state.wb.startDate;
+  const end = state.wb.endDate || state.wb.startDate;
+  const ps = parseYmd(start);
+  const pe = parseYmd(end);
+  const rows = enabledRowsOf(scheme).length;
+  let error = '';
+  let days = 0;
+  if (!ps || !pe) error = '请选择开始日期和结束日期。';
+  else {
+    const diff = diffDays(start, end);
+    if (diff < 0) error = '结束日期不能早于开始日期。';
+    else if (diff > 365) error = '一次最多生成 366 天的模板，请缩小日期范围。';
+    else days = diff + 1;
+  }
+  const total = days * rows;
+  if (!error && rows === 0) error = '这个方案还没有勾选要填的行，请先到「填表方案」设置。';
+  else if (!error && total > 5000) error = '模板行数超过 5000 行，请缩小日期范围或减少勾选的行。';
+  return { start, end, ps, pe, error, days, rows, total };
+}
+
+function renderWorkbench() {
+  if (!state.schemes.length) {
+    return `
+    <div class="page">
+      <div class="empty-state" style="padding:64px 24px">
+        <div class="empty-icon">${icon('upload')}</div>
+        <h4>先创建一个填表方案</h4>
+        <p>方案里会设置在线表格链接和要填的行，有了方案才能生成模板并自动回填。</p>
+        <button class="btn btn-primary btn-lg" data-action="new-scheme">${icon('plus')}新建填表方案</button>
+      </div>
+    </div>`;
+  }
+  const scheme = getWbScheme() || state.schemes[0];
+  if (!scheme) return '';
+  if (state.wb.schemeId !== scheme.id) state.wb.schemeId = scheme.id;
+  const info = wbDateInfo(scheme);
+  const auth = state.auth;
+  const wb = state.wb;
+  const rows = enabledRowsOf(scheme).length;
+  const dates = (scheme.dateColumns || []).length;
+
+  const options = state.schemes.map((s) => `<option value="${esc(s.id)}" ${s.id === scheme.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+
+  const genResultHtml = wb.genResult
+    ? `<div class="banner success mt-14">${icon('checkCircle')}<div class="flex-1"><b>模板已生成：</b>${esc(wb.genResult.fileName)}<br>共 ${wb.genResult.totalRows} 行（${wb.genResult.days} 天 × ${wb.genResult.metrics} 个指标）。填好「数值」列后回到右侧导入。<br><button class="btn btn-link" style="padding-left:0" data-action="show-in-folder" data-path="${esc(wb.genResult.filePath)}">${icon('folder')}打开所在文件夹</button></div></div>`
+    : '';
+
+  const dropContent = !auth.authorized
+    ? `<div class="dz-icon">${icon('lock')}</div>
+       <div class="dz-title">先完成 WPS 授权，再导入模板</div>
+       <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」。</div>`
+    : wb.previewLoading
+      ? `<div class="dz-icon"><span class="spinner lg"></span></div><div class="dz-title">正在读取在线表头并生成预览…</div><div class="dz-sub">正在核对日期对应的列和当前单元格内容</div>`
+      : wb.preview
+        ? `<div class="dz-icon">${icon('file')}</div><div class="dz-title">已导入模板，点击可重新选择文件</div><div class="dz-file">${icon('file')}<span class="truncate">${esc(wb.preview.fileName)}</span></div>`
+        : `<div class="dz-icon">${icon('upload')}</div><div class="dz-title">点击选择 或 拖拽 <em>.xlsx</em> 文件到这里</div><div class="dz-sub">仅支持由本软件生成的模板；数据只会在你确认后写入在线表格</div>`;
+
+  return `
+  <div class="page">
+    <div class="wb-bar">
+      <span class="wb-bar-label">填表方案</span>
+      <select class="select" data-change="wb-scheme">${options}</select>
+      <div class="wb-bar-meta">
+        <span class="pill blue">${icon('table')}${esc(scheme.worksheetName || '未设置工作表')}</span>
+        <span class="pill teal">${icon('layers')}${rows} 个指标行</span>
+        <span class="pill ${dates ? 'violet' : 'amber'}">${icon('calendar')}${dates} 列日期</span>
+      </div>
+    </div>
+
+    ${!auth.authorized ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有连接 WPS：生成模板不受影响；导入预览和写入在线表格前，需要先完成授权。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去配置 WPS</button></div>` : ''}
+    ${auth.authorized && !dates ? `<div class="banner warn mt-14">${icon('alert')}<div>这个方案还没有识别到在线日期列。生成模板可以继续，但导入时可能无法匹配日期，建议先到「填表方案」点击「刷新工作表结构」。</div><button class="btn btn-ghost btn-sm" data-action="goto-scheme" data-id="${esc(scheme.id)}">去检查方案</button></div>` : ''}
+    ${!dates && !scheme.loadedAt ? `<div class="banner info mt-14">${icon('info')}<div>这个方案还没有解析过在线表格结构。如果已配置好表头与行，也可以直接生成模板；否则请先到「填表方案」解析链接。</div></div>` : ''}
+
+    <div class="wb-grid">
+      <div class="wb-card card">
+        <div class="wb-step"><span class="num">1</span>生成填报模板</div>
+        <h3>选择日期，生成专属模板</h3>
+        <p class="desc">模板按勾选的指标行生成「日期 / 指标 / 数值」三列，并附带填写说明。日期已预填，只需填写数值。</p>
+        <div class="date-range">
+          <div class="field"><label>开始日期</label><input type="date" class="input" data-bind="wb.startDate" data-change="wb-dates" value="${esc(wb.startDate)}"></div>
+          <div class="arrow">${icon('arrowRight')}</div>
+          <div class="field"><label>结束日期</label><input type="date" class="input" data-bind="wb.endDate" data-change="wb-dates" value="${esc(wb.endDate || wb.startDate)}"></div>
+        </div>
+        <div class="quick-dates">
+          <button class="quick-chip" data-action="quick-date" data-mode="today">今天</button>
+          <button class="quick-chip" data-action="quick-date" data-mode="yesterday">昨天</button>
+          <button class="quick-chip" data-action="quick-date" data-mode="week">本周</button>
+          <button class="quick-chip" data-action="quick-date" data-mode="7days">近 7 天</button>
+        </div>
+        ${info.error ? `<div class="banner error mt-14">${icon('alert')}<div>${esc(info.error)}</div></div>` : ''}
+        <div class="gen-summary">
+          <div class="big">${info.error ? '—' : info.total}</div>
+          <div class="txt">${info.error ? '请先处理上面的提示' : `将生成 <b>${info.days} 天 × ${info.rows} 个指标 = ${info.total} 行</b><br>每个日期会对应在线表头中的同一天列`}</div>
+        </div>
+        <div class="gen-actions">
+          <button class="btn btn-primary btn-lg btn-block" data-action="generate-template" ${wb.generating || info.error ? 'disabled' : ''}>${wb.generating ? `<span class="spinner"></span>正在生成模板…` : `${icon('download')}生成 Excel 模板`}</button>
+        </div>
+        ${genResultHtml}
+      </div>
+
+      <div class="wb-card card">
+        <div class="wb-step green"><span class="num">2</span>导入填好的模板</div>
+        <h3>上传数据，自动对应日期</h3>
+        <p class="desc">在生成的模板里填好数值后上传。软件会读取在线表头，把每个日期映射到对应列，并列出即将写入的单元格。</p>
+        <div class="dropzone ${!auth.authorized ? 'locked' : ''} ${wb.previewLoading ? 'is-loading' : ''}" id="dropzone" data-action="${!auth.authorized ? 'goto' : 'pick-template'}" data-view="settings">
+          ${dropContent}
+        </div>
+        <div class="mini-tip"><strong>日期怎么对应？</strong> 模板里的 2026-12-23 会匹配在线表头中的「12月23日」或「2026-12-23」；找不到对应列时会明确提示，不会乱填到其他列。</div>
+      </div>
+    </div>
+
+    ${wb.error ? `<div class="banner error mt-14">${icon('alert')}<div class="flex-1">${esc(wb.error)}</div>${wb.errorKind === 'auth' || wb.errorKind === 'permission' || wb.errorKind === 'config' ? `<button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去 WPS 配置</button>` : ''}</div>` : ''}
+
+    ${renderPreview()}
+    ${renderResult()}
+  </div>`;
+}
+
+function renderPreview() {
+  const wb = state.wb;
+  if (wb.previewLoading) {
+    return `<div class="preview-card card"><div class="preview-head"><div><h3>写入预览</h3><div class="preview-file">正在读取在线表格并核对数据…</div></div></div><div class="preview-stats"><div class="pstat"><span class="spinner"></span>正在生成预览</div></div></div>`;
+  }
+  const p = wb.preview;
+  if (!p) return '';
+  const s = p.summary;
+  const issueLimit = 14;
+  const issuesHtml = p.issues.length
+    ? `<div class="issue-box"><div class="issue-title">${icon('alert')}发现 ${p.issues.length} 个需要处理的问题</div><ul class="issue-list">${p.issues.slice(0, issueLimit).map((it) => `<li>${esc(it.message)}</li>`).join('')}${p.issues.length > issueLimit ? `<li>另有 ${p.issues.length - issueLimit} 项问题未显示…</li>` : ''}</ul></div>`
+    : '';
+  const warningsHtml = p.labelWarnings && p.labelWarnings.length
+    ? `<div class="issue-box warn"><div class="issue-title">${icon('info')}行标签核对提醒（不影响写入，但建议确认）</div><ul class="issue-list">${p.labelWarnings.slice(0, 8).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+    : '';
+
+  const mapsHtml = p.dateMappings.length
+    ? p.dateMappings.map((dm) => {
+        if (dm.status === 'ok') {
+          return `<span class="map-item ok">${esc(dm.date)}<span class="arrow">→</span>${dm.cols.map((c) => `<b>${esc(c.letter)} 列 · ${esc(c.header)}</b>`).join(' ')}</span>`;
+        }
+        if (dm.status === 'missing') return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>未找到对应列</b></span>`;
+        return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>匹配到多列：${dm.cols.map((c) => c.letter).join('、')}</b></span>`;
+      }).join('')
+    : '<span class="muted" style="font-size:12px">模板里没有可用的日期</span>';
+
+  const displayCells = p.cells.slice(0, 400);
+  const tableHtml = p.cells.length
+    ? `<div class="table-wrap table-scroll"><table class="data-table">
+        <thead><tr><th>模板行</th><th>日期</th><th>指标</th><th>目标单元格</th><th>当前值</th><th>将写入</th><th>状态</th></tr></thead>
+        <tbody>${displayCells.map((c) => {
+          const badge = c.overwrite ? '<span class="pill amber">覆盖</span>' : c.same ? '<span class="pill teal">内容相同</span>' : '<span class="pill blue">新增</span>';
+          return `<tr>
+            <td class="muted">第 ${c.templateRow} 行</td>
+            <td class="cell-date">${esc(c.date)}</td>
+            <td>${esc(c.label)}</td>
+            <td><span class="cell-ref">${esc(c.cellRef)}</span></td>
+            <td>${c.currentValue ? `<span class="val-cur">${esc(c.currentValue)}</span>` : '<span class="val-empty">空</span>'}</td>
+            <td><span class="val-new">${esc(c.displayValue)}</span></td>
+            <td>${badge}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>
+      ${p.cells.length > displayCells.length ? `<div class="muted" style="font-size:11.5px;padding:8px 24px 0">仅展示前 ${displayCells.length} 条，共 ${p.cells.length} 条写入记录。</div>` : ''}`
+    : `<div class="empty-state" style="margin:0 24px 18px;padding:24px"><div class="empty-icon">${icon('table')}</div><h4>没有可写入的数据</h4><p>模板里的数值列都是空的，或者日期/指标没有通过校验。填写数值后重新导入即可。</p></div>`;
+
+  const note = p.canWrite
+    ? `确认后将把 <b>${s.writeCount}</b> 个数值写入「<b>${esc(p.online.worksheetName)}</b>」${s.overwriteCount ? `，其中 <b style="color:var(--amber)">${s.overwriteCount}</b> 格已有内容将被覆盖` : ''}。写入后会逐格回读校验。`
+    : '请先修正上面的问题，修改模板或方案后重新导入；当前不会写入任何数据。';
+
+  return `
+  <div class="preview-card card" id="preview-card">
+    <div class="preview-head">
+      <div>
+        <h3>写入预览</h3>
+        <div class="preview-file">${icon('checkCircle')}<span class="truncate">${esc(p.fileName)}</span><span>·</span><span>目标工作表：${esc(p.online.worksheetName)}</span></div>
+      </div>
+      <button class="btn btn-ghost btn-sm" data-action="clear-preview">${icon('x')}取消本次导入</button>
+    </div>
+    <div class="preview-stats">
+      <div class="pstat green">将写入 <b>${s.writeCount}</b> 格</div>
+      <div class="pstat amber">覆盖 <b>${s.overwriteCount}</b> 格</div>
+      ${s.sameCount ? `<div class="pstat">内容相同 <b>${s.sameCount}</b> 格</div>` : ''}
+      <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
+      ${s.errorCount ? `<div class="pstat red">需修正 <b>${s.errorCount}</b> 项</div>` : ''}
+    </div>
+    <div class="mapping-box">
+      <div class="mapping-title">${icon('calendar')}模板日期 → 在线表格列</div>
+      <div class="mapping-list">${mapsHtml}</div>
+    </div>
+    ${issuesHtml}
+    ${warningsHtml}
+    ${tableHtml}
+    <div class="preview-foot">
+      <div class="note">${note}</div>
+      <div class="actions">
+        <button class="btn btn-ghost" data-action="clear-preview" ${wb.writing ? 'disabled' : ''}>取消</button>
+        <button class="btn btn-teal btn-lg" data-action="write-now" ${!p.canWrite || wb.writing ? 'disabled' : ''}>${wb.writing ? `<span class="spinner"></span>正在写入并校验…` : `${icon('upload')}确认写入 ${s.writeCount} 格`}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderResult() {
+  const r = state.wb.result;
+  if (!r) return '';
+  const ok = r.success;
+  const detailLines = [];
+  (r.failed || []).forEach((f) => detailLines.push(`${f.cellRef}（${f.label}）：${f.reason}`));
+  (r.mismatches || []).forEach((m) => detailLines.push(`${m.cellRef}（${m.label}）：期望 ${m.expected}，回读为 ${m.actual}`));
+  return `
+  <div class="result-card ${ok ? '' : 'fail'}" id="result-card">
+    <div class="result-icon">${icon(ok ? 'check' : 'alert')}</div>
+    <div class="result-body">
+      <h3>${ok ? '回填成功，已回读校验' : r.written > 0 ? '部分写入，请检查详情' : '写入失败'}</h3>
+      <p>${ok ? `已把 ${r.total} 个数值写入「${esc(r.sheetName)}」，并逐格回读确认，数据已经上线。` : `本次写入 ${r.written}/${r.total} 格，回读校验通过 ${r.verified} 格。请查看详情，修正后重新导入模板再试。`}</p>
+      <div class="result-stats">
+        <span class="pstat ${ok ? 'green' : ''}">写入 <b>${r.written}/${r.total}</b> 格</span>
+        <span class="pstat ${r.verified === r.total ? 'green' : 'amber'}">校验通过 <b>${r.verified}</b> 格</span>
+        ${r.failedCount ? `<span class="pstat red">写入失败 <b>${r.failedCount}</b> 格</span>` : ''}
+        ${r.mismatchCount ? `<span class="pstat red">回读不一致 <b>${r.mismatchCount}</b> 格</span>` : ''}
+        <span class="pstat">耗时 <b>${(r.durationMs / 1000).toFixed(1)}s</b></span>
+      </div>
+      ${detailLines.length ? `<div class="detail-box">${detailLines.slice(0, 30).map((l) => esc(l)).join('<br>')}${detailLines.length > 30 ? `<br>…另有 ${detailLines.length - 30} 条` : ''}</div>` : ''}
+    </div>
+    <div class="result-actions">
+      <button class="btn btn-primary" data-action="open-online">${icon('external')}打开在线表格</button>
+      <button class="btn btn-ghost" data-action="new-import">${icon('upload')}再填一份</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 渲染：执行记录
+ * ============================================================ */
+
+function renderHistory() {
+  const filters = [
+    { key: 'all', label: '全部' },
+    { key: 'write', label: '数据回填' },
+    { key: 'template', label: '模板生成' },
+    { key: 'auth', label: '授权' },
+  ];
+  const filtered = state.history.filter((h) => state.historyFilter === 'all' || h.type === state.historyFilter);
+  const typeMeta = {
+    template: { label: '模板生成', icon: 'download' },
+    write: { label: '数据回填', icon: 'upload' },
+    auth: { label: '授权', icon: 'shield' },
+  };
+  const statusLabel = { success: '成功', partial: '部分成功', failed: '失败' };
+
+  const rows = filtered.map((h) => {
+    const tm = typeMeta[h.type] || { label: h.type, icon: 'info' };
+    return `<tr>
+      <td class="cell-date" style="white-space:nowrap">${esc(fmtDateTime(h.time))}</td>
+      <td><span class="type-badge ${esc(h.type)}">${icon(tm.icon)}${tm.label}</span></td>
+      <td>${esc(h.schemeName || '—')}</td>
+      <td><div style="font-weight:600;color:var(--ink-2)">${esc(h.summary || '')}</div>${h.detail ? `<div class="muted" style="font-size:11.5px;margin-top:2px;word-break:break-all">${esc(h.detail)}</div>` : ''}</td>
+      <td><span class="status-badge ${esc(h.status || 'success')}">${statusLabel[h.status] || h.status || '成功'}</span></td>
+    </tr>`;
+  }).join('');
+
+  return `
+  <div class="page">
+    <div class="history-card card">
+      <div class="history-head">
+        <div><h3>操作记录</h3><p>最多保留最近 100 条；仅记录在本机，不会上传到其他地方。</p></div>
+        <div class="row">
+          ${filters.map((f) => `<button class="quick-chip" style="${state.historyFilter === f.key ? 'background:var(--primary-soft);border-color:#c9dbff;color:var(--primary-700)' : ''}" data-action="history-filter" data-key="${f.key}">${f.label}</button>`).join('')}
+        </div>
+      </div>
+      ${filtered.length ? `
+      <div class="table-wrap" style="max-height:calc(100vh - 300px)">
+        <table class="data-table">
+          <thead><tr><th>时间</th><th>类型</th><th>方案</th><th>内容</th><th>状态</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>` : `
+      <div class="empty-state" style="margin:0 22px 22px;border:none;background:#f9fbfe">
+        <div class="empty-icon">${icon('clock')}</div>
+        <h4>${state.history.length ? '这个分类下还没有记录' : '还没有执行记录'}</h4>
+        <p>生成模板、写入在线表格或完成授权后，记录会出现在这里，方便回查每次填了哪些数据。</p>
+      </div>`}
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 渲染：WPS 配置
+ * ============================================================ */
+
+function renderSettings() {
+  const s = state.settings;
+  const d = state.settingsDraft;
+  const auth = state.auth;
+  const hasCreds = !!(s.appId && s.hasAppSecret);
+  const tr = state.testResult;
+  const encryptedNote = s.hasAppSecret
+    ? state.app.encryptionStrong
+      ? '密钥已使用系统级加密存储'
+      : '密钥已保存在本机配置文件（当前系统不支持强加密）'
+    : '尚未保存 AppSecret';
+
+  return `
+  <div class="page">
+    <div class="settings-grid">
+      <div class="settings-card card">
+        <h3>${icon('key')}WPS 开放平台应用配置</h3>
+        <p class="desc">在 WPS 开放平台创建一个应用，把 AppID 与 AppSecret 填到这里。凭证只保存在本机，并优先使用系统加密存储。</p>
+        <div class="form-grid">
+          <div class="field span-2">
+            <label>AppID（Client ID）</label>
+            <input type="text" class="input mono" data-bind="settingsDraft.appId" value="${esc(d.appId)}" placeholder="例如 AK2024xxxxxxxx" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field span-2">
+            <label>AppSecret（AppKey）</label>
+            <div class="secret-wrap">
+              <input type="${state.showSecret ? 'text' : 'password'}" class="input mono" data-bind="settingsDraft.appSecret" value="${esc(d.appSecret)}" placeholder="${s.hasAppSecret ? '已保存，留空表示不修改' : '粘贴应用密钥 AppSecret'}" autocomplete="new-password" spellcheck="false">
+              <button class="secret-toggle" data-action="toggle-secret" title="${state.showSecret ? '隐藏' : '显示'}">${icon(state.showSecret ? 'eyeOff' : 'eye')}</button>
+            </div>
+            <div class="help">${s.hasAppSecret ? '已加密保存。如需更换，直接输入新的 AppSecret 后保存；留空则保持不变。' : 'AppSecret 只在保存时提交给本机主进程，不会显示在界面上。'}</div>
+          </div>
+          <div class="field span-2">
+            <label>授权回调地址</label>
+            <input type="text" class="input mono" data-bind="settingsDraft.redirectUri" value="${esc(d.redirectUri)}" placeholder="http://127.0.0.1:53682/callback" spellcheck="false" autocomplete="off">
+            <div class="help">必须与 WPS 开发者后台配置的「用户授权回调地址」完全一致。默认使用本机 127.0.0.1 回调，授权完成后自动接收 code；如果端口被占用，可在两边同时改成其他端口。</div>
+          </div>
+          <div class="field span-2">
+            <label>权限范围（Scope）</label>
+            <input type="text" class="input mono" data-bind="settingsDraft.scopes" value="${esc(d.scopes)}" spellcheck="false" autocomplete="off">
+            <div class="help">传统表格读写：<span class="code-chip">kso.sheets.readwrite</span>；解析分享链接：<span class="code-chip">kso.file_link.readwrite</span>（可选，直接填写文件 ID 时不需要）。多个用英文逗号分隔，且需在开发者后台申请开通。</div>
+          </div>
+        </div>
+        <details class="advanced-box">
+          <summary>高级选项</summary>
+          <div class="advanced-body">
+            <div class="field">
+              <label>开放平台接口地址</label>
+              <input type="text" class="input mono" data-bind="settingsDraft.apiBase" value="${esc(d.apiBase)}" placeholder="https://openapi.wps.cn" spellcheck="false">
+              <div class="help">默认 https://openapi.wps.cn，通常不需要修改。</div>
+            </div>
+          </div>
+        </details>
+        <div class="row between mt-20">
+          <div class="muted" style="font-size:11.5px">${esc(encryptedNote)}</div>
+          <button class="btn btn-primary" data-action="save-settings" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? `<span class="spinner"></span>保存中…` : `${icon('save')}保存配置`}</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="auth-card card">
+          <h3>${icon('shield')}账号授权</h3>
+          <p class="desc">保存应用凭证后点击「授权登录」，在浏览器里用有目标表格权限的 WPS 账号同意授权。</p>
+          <div class="auth-status-box ${auth.authorized ? '' : 'off'}">
+            <div class="auth-ring">${icon(auth.authorized ? 'shield' : 'alert')}</div>
+            <div class="auth-status-text">
+              <h4>${auth.authorized ? 'WPS 账号已连接' : '尚未连接 WPS 账号'}</h4>
+              <p>${auth.authorized
+                ? auth.hasRefreshToken
+                  ? `访问凭证会自动刷新；刷新凭证有效期至 ${esc(fmtDate(auth.refreshExpiresAt))}，到期后需重新授权。`
+                  : '当前为手动 Access Token，约 2 小时后失效；建议使用「授权登录」获得自动刷新能力。'
+                : hasCreds
+                  ? '应用凭证已保存，点击下方「授权登录」完成连接。'
+                  : '请先填写左侧 AppID 与 AppSecret 并保存，然后才能授权登录。'}</p>
+            </div>
+          </div>
+          ${auth.authorized ? `
+          <div class="auth-meta">
+            <div class="auth-meta-item"><span>访问凭证有效期至</span><b>${esc(fmtDateTime(auth.expiresAt))}</b></div>
+            <div class="auth-meta-item"><span>刷新凭证有效期至</span><b>${auth.hasRefreshToken ? esc(fmtDateTime(auth.refreshExpiresAt)) : '—'}</b></div>
+            <div class="auth-meta-item"><span>最近授权时间</span><b>${esc(fmtDateTime(auth.authorizedAt))}</b></div>
+            <div class="auth-meta-item"><span>授权方式</span><b>${auth.hasRefreshToken ? 'OAuth 授权码' : '手动 Access Token'}</b></div>
+          </div>` : ''}
+          <div class="auth-actions">
+            <button class="btn btn-primary" data-action="start-auth" ${!hasCreds || state.authStarting ? 'disabled' : ''}>${state.authStarting ? `<span class="spinner"></span>正在发起授权…` : `${icon('link')}${auth.authorized ? '重新授权' : '授权登录'}`}</button>
+            <button class="btn btn-ghost" data-action="test-connection" ${!auth.authorized || state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
+            ${auth.authorized ? `<button class="btn btn-danger-soft" data-action="clear-auth">解除授权</button>` : ''}
+          </div>
+          ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
+          <details class="advanced-box">
+            <summary>无法完成浏览器授权？手动填写 Access Token</summary>
+            <div class="advanced-body">
+              <div class="field">
+                <label>Access Token</label>
+                <textarea class="textarea mono" data-bind="settingsDraft.manualToken" placeholder="粘贴通过其他方式获取的 access_token" spellcheck="false">${esc(d.manualToken)}</textarea>
+                <div class="help">手动 Token 有效期约 2 小时，过期后需要重新填写；推荐优先使用上方「授权登录」。</div>
+              </div>
+              <button class="btn btn-soft btn-sm mt-8" data-action="save-manual-token">保存 Token</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="settings-card card" style="margin-top:18px" id="update-card">
+          <h3>${icon('refresh')}软件更新</h3>
+          <p class="desc">软件通过 GitHub Releases 发布新版本：启动时自动检查并在后台下载，下载完成后由你决定何时重启安装。</p>
+          <div id="update-panel">${renderUpdatePanel()}</div>
+        </div>
+
+        <div class="settings-card card" style="margin-top:18px">
+          <h3>${icon('book')}在 WPS 开放平台怎么配置</h3>
+          <div class="guide-steps">
+            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">打开 <b>open.wps.cn</b>，登录后进入开发者后台，创建一个应用（企业自建应用或第三方个人应用均可，以控制台可创建的类型为准）。</div></div>
+            <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">在「权限管理」申请并开通 <span class="code-chip">kso.sheets.readwrite</span>（传统表格读写）；如需粘贴分享链接自动解析文件，再申请 <span class="code-chip">kso.file_link.readwrite</span>。</div></div>
+            <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">在「安全配置 / 用户授权回调配置」添加回调地址，与左侧完全一致（默认 <span class="code-chip">http://127.0.0.1:53682/callback</span>）。</div></div>
+            <div class="guide-step"><div class="guide-num">4</div><div class="guide-body">回到本页填写 <b>AppID</b>、<b>AppSecret</b> 并保存。请确认应用<b>没有开启「接口签名」</b>（本软件使用 Bearer 模式；开启后请求会因缺少签名头而失败）。</div></div>
+            <div class="guide-step"><div class="guide-num">5</div><div class="guide-body">点击「授权登录」，用对目标表格有编辑权限的 WPS 账号同意授权。显示「已连接」后，点「测试连接」确认表格权限正常即可使用。</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 渲染：使用帮助
+ * ============================================================ */
+
+function renderHelp() {
+  return `
+  <div class="page">
+    <div class="help-grid">
+      <div>
+        <div class="help-card card">
+          <h3>四步完成自动填表</h3>
+          <p>第一次使用按这个顺序操作，之后每天只需要第 3、4 步。</p>
+          <div class="help-list">
+            <div class="help-item"><div class="n">1</div><div><h4>连接 WPS</h4><p>到「WPS 配置」填写 AppID / AppSecret，保存后点击「授权登录」。首次需要先在 WPS 开放平台创建应用并开通 <span class="code-chip">kso.sheets.readwrite</span> 权限；若想粘贴链接自动解析，再开通 <span class="code-chip">kso.file_link.readwrite</span>。</p></div></div>
+            <div class="help-item"><div class="n">2</div><div><h4>设置填表方案</h4><p>在「填表方案」粘贴在线表格链接并点击「解析并读取」。软件会识别日期表头（如 12月22日）和指标行（如 官旗消耗），勾选你要填的行并保存。不同链接、不同表格可以保存成多个方案。</p></div></div>
+            <div class="help-item"><div class="n">3</div><div><h4>生成模板并填写</h4><p>在「模板与回填」选择日期（支持一次生成多天），点击「生成 Excel 模板」。打开生成的 .xlsx，只需在「数值」列填数；日期已预填，改动日期就能把数据填到别的日期列。</p></div></div>
+            <div class="help-item"><div class="n">4</div><div><h4>导入预览并写入</h4><p>回到「模板与回填」上传填好的模板。软件读取在线表头，把每个日期映射到对应列并列出预览；确认无误后点击「确认写入」，写入后会自动逐格回读校验。</p></div></div>
+          </div>
+        </div>
+
+        <div class="help-card card" style="margin-top:18px">
+          <h3>模板填写规则</h3>
+          <p>只要不破坏「填报数据」工作表的表头和指标名称，就不会填错位置。</p>
+          <table class="rule-table">
+            <tr><td>表头</td><td>第 1 行固定为「日期 / 指标 / 数值」，请不要改名、调换顺序或插入标题行。</td></tr>
+            <tr><td>日期</td><td>推荐保持模板预填的 <span class="code-chip">2026-12-23</span> 格式；也支持 <span class="code-chip">2026/12/23</span>、<span class="code-chip">2026年12月23日</span> 或 Excel 日期格式。只有月日时会自动补当前年份。</td></tr>
+            <tr><td>指标</td><td>必须与方案里勾选的行名称一致（忽略首尾空格）。不在方案里的指标会报错并阻止写入。</td></tr>
+            <tr><td>数值</td><td>支持 <span class="code-chip">1234.56</span>、<span class="code-chip">1,234.56</span>、<span class="code-chip">¥1234</span>、<span class="code-chip">12%</span>（写成 0.12）。数值为空的行会被跳过；文本类型的行可填任意文字。</td></tr>
+            <tr><td>重复</td><td>同一日期、同一指标出现两行会报错，避免不确定写哪一行。请删除重复行。</td></tr>
+            <tr><td>缺失日期</td><td>如果模板里的日期在在线表头找不到对应列，会提示「找不到日期对应的列」并阻止写入；请先在线添加该日期列，或修改模板日期。</td></tr>
+          </table>
+        </div>
+
+        <div class="help-card card" style="margin-top:18px">
+          <h3>日期是怎么对应到列的？</h3>
+          <p>软件每次导入都会重新读取在线表格的表头行，再按以下规则匹配：</p>
+          <table class="rule-table">
+            <tr><td>无年份表头</td><td>如「12月22日」「12/22」「12.22」，按<b>月-日</b>匹配。模板填 2026-12-23 或 2025-12-23 都会写入「12月23日」那一列。</td></tr>
+            <tr><td>带年份表头</td><td>如「2026-12-23」「2026年12月23日」，按<b>完整年月日</b>匹配；年份不同不会写入。</td></tr>
+            <tr><td>多列同日期</td><td>如果表头里有多个相同日期列，软件会报「匹配到多列」并停止，避免写错；请先让表头日期唯一。</td></tr>
+            <tr><td>示例</td><td>模板日期 2026-12-23、指标「官旗消耗」→ 在线表头 C1 是「12月23日」、A2 是「官旗消耗」→ 写入单元格 <b>C2</b>。</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <div class="help-card card">
+          <h3>常见问题</h3>
+          <div class="faq-item"><h4>提示「权限不足」怎么办？</h4><p>先确认应用已开通 <span class="code-chip">kso.sheets.readwrite</span> 并在开发者后台生效；再确认授权时使用的 WPS 账号对目标表格有编辑权限。若只是解析链接时报错，通常是缺少 <span class="code-chip">kso.file_link.readwrite</span>，可以在方案里直接填写文件 ID 绕过。</p></div>
+          <div class="faq-item"><h4>提示「接口签名」相关错误？</h4><p>本软件使用 Bearer 模式调用接口。请到 WPS 开放平台应用设置里关闭「接口签名」，保存后重新授权再试。</p></div>
+          <div class="faq-item"><h4>授权过期了怎么办？</h4><p>访问凭证 2 小时过期，软件会在到期前自动用 refresh_token 刷新；refresh_token 总有效期 365 天，到期后会提示重新授权。重新点击「授权登录」即可。</p></div>
+          <div class="faq-item"><h4>回调地址提示端口被占用？</h4><p>默认回调端口是 53682。关闭占用该端口的程序，或把 WPS 开发者后台与软件设置里的回调地址同时改成其他端口（例如 53683）再保存授权。</p></div>
+          <div class="faq-item"><h4>为什么导入后提示缺少日期列？</h4><p>说明模板里的日期在在线表头里找不到。请检查在线表头是否是「12月23日」「2026-12-23」「12/23」这类可识别格式，或者在线表格是否还没有添加该日期列。</p></div>
+          <div class="faq-item"><h4>写入后显示「回读不一致」？</h4><p>可能是数值格式差异（如百分比、四舍五入）或在线表格有公式/格式影响显示。结果页会列出具体单元格、期望值和回读值，按提示检查即可；有问题的数据可以修正后重新导入。</p></div>
+          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和加密后的凭证保存在本机用户目录（可在 WPS 配置页底部看到路径）。软件只会连接你配置的 WPS 开放平台接口，不会把数据发送到其他服务器。</p></div>
+          <div class="faq-item"><h4>软件怎么检查和安装更新？</h4><p>安装版启动后会自动到 GitHub Releases 检查新版本，发现后在后台下载；下载完成右上角会出现「重启更新」按钮，点击后软件退出、自动安装并重新打开，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动点「检查更新」，或关闭自动检查。</p></div>
+        </div>
+
+        <div class="help-card card" style="margin-top:18px">
+          <h3>使用小贴士</h3>
+          <div class="faq-item"><h4>一次填多天</h4><p>生成模板时把结束日期往后选，模板会按「每天 × 每个指标」生成多行；一次导入就能回填多天数据。</p></div>
+          <div class="faq-item"><h4>覆盖前有确认</h4><p>如果目标单元格已有不同内容，预览里会用黄色「覆盖」标记，写入前还会再确认一次。</p></div>
+          <div class="faq-item"><h4>多个表格用多个方案</h4><p>每个方案独立保存链接、工作表、表头和行设置，工作台顶部可以随时切换。</p></div>
+          <div class="faq-item"><h4>行号变了怎么办</h4><p>在线表格插入/删除行后，回到「填表方案」点「刷新工作表结构」，核对行号和指标名称后保存。导入时如果发现行标签不一致也会提醒你。</p></div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * 总渲染
+ * ============================================================ */
+
+function renderView() {
+  const view = document.getElementById('view');
+  const scrollTop = view.scrollTop;
+  let html = '';
+  switch (state.view) {
+    case 'schemes':
+      html = renderSchemes();
+      break;
+    case 'workbench':
+      html = renderWorkbench();
+      break;
+    case 'history':
+      html = renderHistory();
+      break;
+    case 'settings':
+      html = renderSettings();
+      break;
+    case 'help':
+      html = renderHelp();
+      break;
+    default:
+      html = renderDashboard();
+  }
+  view.innerHTML = html;
+  view.scrollTop = scrollTop;
+}
+
+function renderAll() {
+  renderSidebar();
+  renderTopbar();
+  renderView();
+}
+
+function renderModal() {
+  const root = document.getElementById('modal-root');
+  const m = state.authModal || state.modal;
+  if (!m) {
+    root.innerHTML = '';
+    return;
+  }
+  if (state.authModal) {
+    const am = state.authModal;
+    root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-head">
+          <div><h3>${am.status === 'error' ? '授权未完成' : '在浏览器中完成 WPS 授权'}</h3></div>
+          <button class="modal-close" data-action="cancel-auth">${icon('x')}</button>
+        </div>
+        <div class="auth-wait">
+          <div class="pulse">${am.status === 'error' ? icon('alert') : icon('shield')}</div>
+          <h4>${am.status === 'error' ? '授权失败' : am.submitting ? '正在获取访问凭证…' : '请在弹出的浏览器页面里登录并同意授权'}</h4>
+          <p>${am.status === 'error' ? esc(am.message || '授权失败，请关闭后重试。') : '授权完成后浏览器会自动跳回本机地址，本窗口会自动关闭。若浏览器没有自动打开，请复制下面的链接手动打开。'}</p>
+          ${am.status !== 'error' ? `
+          <div class="auth-url-box">
+            <span title="${esc(am.authUrl)}">${esc(am.authUrl)}</span>
+            <button class="btn btn-soft btn-sm" data-action="copy-auth-url">${icon('copy')}复制</button>
+            <button class="btn btn-ghost btn-sm" data-action="reopen-browser">${icon('external')}打开</button>
+          </div>
+          ${am.openError ? `<div class="banner warn mt-14" style="text-align:left">${icon('alert')}<div>浏览器没有自动打开：${esc(am.openError)}。请复制上面的链接手动打开。</div></div>` : ''}
+          <div class="auth-manual">
+            <label>已经授权成功，但窗口没有自动关闭？粘贴浏览器地址栏里的完整回调地址：</label>
+            <div class="input-group">
+              <input type="text" class="input mono" id="manual-callback-input" placeholder="http://127.0.0.1:53682/callback?code=...&state=..." spellcheck="false" autocomplete="off">
+              <button class="btn btn-primary" data-action="submit-manual-callback" ${am.submitting ? 'disabled' : ''}>${am.submitting ? '<span class="spinner"></span>提交中' : '提交'}</button>
+            </div>
+            ${am.submitError ? `<div class="banner error mt-14" style="text-align:left">${icon('alert')}<div>${esc(am.submitError)}</div></div>` : ''}
+          </div>` : ''}
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-action="cancel-auth">${am.status === 'error' ? '关闭' : '取消授权'}</button>
+          ${am.status === 'error' ? `<button class="btn btn-primary" data-action="start-auth">重新发起授权</button>` : ''}
+        </div>
+      </div>
+    </div>`;
+    return;
+  }
+  // 通用确认弹窗
+  const iconHtml = m.danger ? icon('trash') : icon('alert');
+  root.innerHTML = `
+  <div class="modal-backdrop">
+    <div class="modal sm">
+      <div class="confirm-icon ${m.danger ? 'danger' : ''}">${iconHtml}</div>
+      <div class="modal-head" style="margin-bottom:6px"><div><h3>${esc(m.title)}</h3>${m.message ? `<p>${esc(m.message)}</p>` : ''}</div></div>
+      ${m.list && m.list.length ? `<div class="confirm-list">${m.list.map((l) => `<div>${esc(l)}</div>`).join('')}${m.more ? `<div class="muted">…另有 ${m.more} 项</div>` : ''}</div>` : ''}
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-action="modal-cancel">${esc(m.cancelText || '取消')}</button>
+        <button class="btn ${m.danger ? 'btn-danger' : 'btn-primary'}" data-action="modal-ok">${esc(m.confirmText || '确认')}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+ * Toast / 确认框
+ * ============================================================ */
+
+function toast(message, type = 'info', title = '') {
+  const root = document.getElementById('toast-root');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  const ic = type === 'success' ? 'checkCircle' : type === 'error' ? 'alert' : 'info';
+  el.innerHTML = `${icon(ic)}<div>${title ? `<div class="t-title">${esc(title)}</div>` : ''}<div>${esc(message)}</div></div>`;
+  root.appendChild(el);
+  const id = ++toastSeq;
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 220);
+  }, type === 'error' ? 5200 : 3200);
+  return id;
+}
+
+function showConfirm({ title, message = '', confirmText = '确认', cancelText = '取消', danger = false, list = [], more = 0 }) {
+  return new Promise((resolve) => {
+    state.modal = { title, message, confirmText, cancelText, danger, list, more, resolve };
+    renderModal();
+  });
+}
+
+function closeModal(result) {
+  const m = state.modal;
+  state.modal = null;
+  renderModal();
+  if (m && m.resolve) m.resolve(!!result);
+}
+
+async function copyText(text, okMsg = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(String(text));
+    toast(okMsg, 'success');
+  } catch (_) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = String(text);
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast(okMsg, 'success');
+    } catch (e) {
+      toast('复制失败，请手动选择复制。', 'error');
+    }
+  }
+}
+
+/* ============================================================
+ * 导航与离开保护
+ * ============================================================ */
+
+async function guardSchemeDirty() {
+  if (!state.schemeDirty || !state.schemeDraft) return true;
+  return showConfirm({
+    title: '放弃未保存的修改？',
+    message: '当前方案有修改还没有保存，继续操作会丢失这些修改。',
+    confirmText: '放弃修改',
+    cancelText: '继续编辑',
+    danger: true,
+  });
+}
+
+async function navigate(view) {
+  if (!VIEW_META[view]) return;
+  if (state.view === 'schemes' && view !== 'schemes') {
+    const ok = await guardSchemeDirty();
+    if (!ok) return;
+    if (state.schemeDirty) {
+      // 用户选择放弃修改：丢弃草稿，恢复为已保存内容
+      const saved = state.schemeDraft && state.schemeDraft.id ? getScheme(state.schemeDraft.id) : getScheme(state.activeSchemeId) || state.schemes[0];
+      if (saved) {
+        state.activeSchemeId = saved.id;
+        selectDraft(saved);
+      } else {
+        state.schemeDraft = null;
+        state.activeSchemeId = null;
+        state.schemeDirty = false;
+      }
+    }
+  }
+  state.view = view;
+  if (view === 'schemes') {
+    // 进入方案页时，如果草稿为空则选中当前方案
+    if (!state.schemeDraft) {
+      const s = getScheme(state.activeSchemeId) || state.schemes[0];
+      if (s) {
+        state.activeSchemeId = s.id;
+        selectDraft(s);
+      }
+    }
+  }
+  if (view === 'workbench') {
+    if (!getWbScheme() && state.schemes.length) {
+      state.wb.schemeId = state.schemes[0].id;
+      resetWbTransient();
+    }
+  }
+  if (view === 'settings') {
+    if (!state.settingsDirty) syncSettingsDraft();
+    state.testResult = null;
+  }
+  renderAll();
+  document.getElementById('view').scrollTop = 0;
+}
+
+function resetWbTransient() {
+  state.wb.preview = null;
+  state.wb.result = null;
+  state.wb.error = '';
+  state.wb.errorKind = '';
+  state.wb.genResult = null;
+  state.wb.previewLoading = false;
+}
+
+/* ============================================================
+ * 方案相关逻辑
+ * ============================================================ */
+
+function markSchemeDirty() {
+  state.schemeDirty = true;
+  const el = document.getElementById('dirty-label');
+  if (el) el.textContent = '有未保存的修改';
+}
+
+function mergeAnalyzedRows(existingRows, detectedRows) {
+  const existing = existingRows || [];
+  const used = new Set();
+  const out = detectedRows.map((r) => {
+    let matchIdx = existing.findIndex((e, i) => !used.has(i) && Number(e.row) === Number(r.row) && String(e.label || '').trim() === r.label);
+    if (matchIdx === -1) {
+      matchIdx = existing.findIndex((e, i) => !used.has(i) && String(e.label || '').trim() === r.label);
+    }
+    if (matchIdx >= 0) {
+      used.add(matchIdx);
+      const e = existing[matchIdx];
+      return { row: r.row, label: r.label, type: e.type === 'text' ? 'text' : 'number', enabled: e.enabled !== false };
+    }
+    return { row: r.row, label: r.label, type: 'number', enabled: true };
+  });
+  return out;
+}
+
+function applyAnalysisToDraft(res, preserveRows = true) {
+  const d = state.schemeDraft;
+  if (!d) return;
+  d.fileId = res.fileId || '';
+  d.driveId = res.driveId || '';
+  d.worksheetName = res.worksheetName || d.worksheetName || '';
+  d.sheets = res.sheets || [];
+  d.dateColumns = res.dateColumns || [];
+  d.headerSample = res.headerSample || [];
+  d.lastRow = res.lastRow || 0;
+  d.lastCol = res.lastCol || 0;
+  d.loadedAt = res.loadedAt || Date.now();
+  d._warnings = res.warnings || [];
+  const detected = (res.rows || []).map((r) => ({ row: r.row, label: r.label, type: 'number', enabled: true }));
+  d.rows = preserveRows ? mergeAnalyzedRows(d.rows || [], detected) : detected;
+  syncDraftSnapshotFields(d);
+}
+
+async function runAnalyze() {
+  const d = state.schemeDraft;
+  if (!d || state.schemeAnalyzing) return;
+  const linkUrl = String(d.linkUrl || '').trim();
+  const fileId = String(d.fileId || '').trim();
+  if (!linkUrl && !fileId) {
+    state.schemeAnalyzeError = '请先填写在线表格链接，或填写文件 ID。';
+    renderView();
+    return;
+  }
+  state.schemeAnalyzing = true;
+  state.schemeAnalyzeError = '';
+  renderView();
+  try {
+    const res = await window.api.analyzeScheme({
+      linkUrl,
+      fileId,
+      driveId: d.driveId || '',
+      worksheetName: d.worksheetName || '',
+      headerRow: Math.max(1, parseInt(d.headerRow, 10) || 1),
+      labelCol: Math.max(1, parseInt(d.labelCol, 10) || 1),
+    });
+    applyAnalysisToDraft(res, true);
+    state.schemeDirty = true;
+    toast(`已读取「${res.worksheetName}」：识别到 ${res.dateColumns.length} 个日期列、${res.rows.length} 个指标行`, 'success');
+  } catch (err) {
+    state.schemeAnalyzeError = err.message || String(err);
+  } finally {
+    state.schemeAnalyzing = false;
+    renderView();
+  }
+}
+
+async function saveSchemeFlow() {
+  const d = state.schemeDraft;
+  if (!d || state.schemeSaving) return false;
+  if (!String(d.name || '').trim()) {
+    toast('请先给方案起一个名字。', 'error');
+    return false;
+  }
+  if (!String(d.linkUrl || '').trim() && !String(d.fileId || '').trim()) {
+    toast('请填写在线表格链接或文件 ID。', 'error');
+    return false;
+  }
+  const validRows = (d.rows || []).filter((r) => String(r.label || '').trim() && Number(r.row) >= 1);
+  if (!validRows.length) {
+    toast('至少需要一行有效的指标行（行号 + 指标名称）。', 'error');
+    return false;
+  }
+  if (!validRows.some((r) => r.enabled !== false)) {
+    toast('至少勾选一行要填的指标。', 'error');
+    return false;
+  }
+  state.schemeSaving = true;
+  renderView();
+  try {
+    const payload = clone(d);
+    delete payload._snapshotLink;
+    delete payload._snapshotFileId;
+    delete payload._warnings;
+    delete payload._isNew;
+    payload.rows = (payload.rows || []).map((r) => ({
+      row: Math.max(1, parseInt(r.row, 10) || 0),
+      label: String(r.label || '').trim(),
+      type: r.type === 'text' ? 'text' : 'number',
+      enabled: r.enabled !== false,
+    })).filter((r) => r.row >= 1 && r.label);
+    const saved = await window.api.saveScheme(payload);
+    await refreshServerState();
+    state.activeSchemeId = saved.id;
+    selectDraft(saved);
+    state.wb.schemeId = saved.id;
+    if (!getWbScheme()) state.wb.schemeId = state.schemes[0] ? state.schemes[0].id : null;
+    state.schemeSaving = false;
+    toast('方案已保存，可以到「模板与回填」生成模板了。', 'success');
+    renderAll();
+    return true;
+  } catch (err) {
+    state.schemeSaving = false;
+    renderView();
+    toast(err.message || '保存失败', 'error');
+    return false;
+  }
+}
+
+/* ============================================================
+ * 回填工作台逻辑
+ * ============================================================ */
+
+function scrollToEl(id) {
+  setTimeout(() => {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, 60);
+}
+
+async function handleTemplateFile(filePath) {
+  if (!filePath) return;
+  const scheme = getWbScheme();
+  if (!scheme) return;
+  if (!state.auth.authorized) {
+    toast('请先完成 WPS 授权，再导入模板。', 'info');
+    await navigate('settings');
+    return;
+  }
+  const wb = state.wb;
+  wb.previewLoading = true;
+  wb.preview = null;
+  wb.result = null;
+  wb.error = '';
+  wb.errorKind = '';
+  renderView();
+  try {
+    const preview = await window.api.previewImport({ schemeId: scheme.id, filePath });
+    wb.preview = preview;
+    wb.previewLoading = false;
+    renderView();
+    scrollToEl('preview-card');
+    if (preview.canWrite) toast(`预览已生成：将写入 ${preview.summary.writeCount} 格，请核对后确认写入。`, 'success');
+    else toast(`预览完成，但有 ${preview.summary.errorCount} 个问题需要先处理。`, 'error');
+  } catch (err) {
+    wb.previewLoading = false;
+    wb.error = err.message || String(err);
+    wb.errorKind = err.kind || '';
+    renderView();
+    toast(wb.error, 'error');
+  }
+}
+
+async function doWrite() {
+  const p = state.wb.preview;
+  if (!p || state.wb.writing) return;
+  state.wb.writing = true;
+  state.wb.error = '';
+  renderView();
+  try {
+    const result = await window.api.executeImport({ previewId: p.previewId });
+    state.wb.writing = false;
+    state.wb.preview = null;
+    state.wb.result = result;
+    await refreshServerState();
+    renderView();
+    scrollToEl('result-card');
+    if (result.success) toast(`回填成功：写入 ${result.written} 格，回读校验通过 ${result.verified} 格。`, 'success');
+    else toast(`写入完成但存在问题：写入 ${result.written}/${result.total} 格，请查看结果详情。`, 'error');
+  } catch (err) {
+    state.wb.writing = false;
+    state.wb.error = err.message || String(err);
+    state.wb.errorKind = err.kind || '';
+    renderView();
+    toast(state.wb.error, 'error');
+  }
+}
+
+/* ============================================================
+ * 设置与授权逻辑
+ * ============================================================ */
+
+function settingsDraftDirty() {
+  const d = state.settingsDraft;
+  const s = state.settings;
+  return (
+    !!String(d.appSecret || '').trim() ||
+    String(d.appId || '').trim() !== String(s.appId || '') ||
+    String(d.redirectUri || '').trim() !== String(s.redirectUri || '') ||
+    String(d.scopes || '').trim() !== String(s.scopes || '') ||
+    String(d.apiBase || '').trim().replace(/\/+$/, '') !== String(s.apiBase || '').replace(/\/+$/, '')
+  );
+}
+
+async function saveSettingsFlow(silent = false) {
+  if (state.settingsSaving) return false;
+  state.settingsSaving = true;
+  if (!silent) renderView();
+  try {
+    const d = state.settingsDraft;
+    const payload = {
+      appId: String(d.appId || '').trim(),
+      redirectUri: String(d.redirectUri || '').trim(),
+      scopes: String(d.scopes || '').trim(),
+      apiBase: String(d.apiBase || '').trim(),
+    };
+    if (String(d.appSecret || '').trim()) payload.appSecret = String(d.appSecret).trim();
+    const s = await window.api.saveSettings(payload);
+    applyServerState(s);
+    syncSettingsDraft();
+    state.settingsSaving = false;
+    if (!silent) {
+      renderAll();
+      toast('WPS 配置已保存。' + (state.settings.appId && state.settings.hasAppSecret ? '接下来可以点击「授权登录」。' : ''), 'success');
+    }
+    return true;
+  } catch (err) {
+    state.settingsSaving = false;
+    if (!silent) renderView();
+    toast(err.message || '保存配置失败', 'error');
+    return false;
+  }
+}
+
+let authFlowSeq = 0;
+
+async function startAuthFlow() {
+  if (state.authStarting) return;
+  state.authStarting = true;
+  renderView();
+  try {
+    // 如果表单有未保存的修改，先自动保存，减少操作步骤
+    if (settingsDraftDirty()) {
+      const ok = await saveSettingsFlow(true);
+      if (!ok) {
+        state.authStarting = false;
+        renderView();
+        return;
+      }
+    }
+    if (!state.settings.appId || !state.settings.hasAppSecret) {
+      state.authStarting = false;
+      renderView();
+      toast('请先填写并保存 AppID 和 AppSecret。', 'error');
+      return;
+    }
+    const { info, state: s1 } = await window.api.beginAuth();
+    applyServerState(s1);
+    const flowId = ++authFlowSeq;
+    state.authStarting = false;
+    state.authModal = { flowId, status: 'waiting', authUrl: info.authUrl, openError: info.openError || '', submitting: false, submitError: '', message: '' };
+    renderModal();
+    // 等待回调完成（不阻塞界面）
+    window.api
+      .waitAuth()
+      .then(async (res) => {
+        if (!state.authModal || state.authModal.flowId !== flowId) return;
+        state.authModal = null;
+        applyServerState(res.state);
+        syncSettingsDraft();
+        renderModal();
+        renderAll();
+        toast('WPS 授权成功，账号已连接。', 'success');
+      })
+      .catch((err) => {
+        if (!state.authModal || state.authModal.flowId !== flowId) return;
+        state.authModal.status = 'error';
+        state.authModal.message = err.message || '授权失败';
+        renderModal();
+      });
+  } catch (err) {
+    state.authStarting = false;
+    renderView();
+    toast(err.message || '发起授权失败', 'error');
+  }
+}
+
+async function submitManualCallback() {
+  const am = state.authModal;
+  if (!am || am.submitting) return;
+  const input = document.getElementById('manual-callback-input');
+  const url = input ? input.value.trim() : '';
+  if (!url) {
+    am.submitError = '请先粘贴浏览器地址栏里的完整回调地址，或只粘贴 code 的值。';
+    renderModal();
+    return;
+  }
+  am.submitting = true;
+  am.submitError = '';
+  renderModal();
+  try {
+    const res = await window.api.submitCallback(url);
+    const flowId = am.flowId;
+    if (state.authModal && state.authModal.flowId === flowId) {
+      state.authModal = null;
+      applyServerState(res.state);
+      syncSettingsDraft();
+      renderModal();
+      renderAll();
+      toast('WPS 授权成功，账号已连接。', 'success');
+    }
+  } catch (err) {
+    if (state.authModal && state.authModal.flowId === am.flowId) {
+      state.authModal.submitting = false;
+      state.authModal.submitError = err.message || '提交失败';
+      renderModal();
+    }
+  }
+}
+
+/* ============================================================
+ * 事件绑定：输入 / 变更
+ * ============================================================ */
+
+function handleBind(el) {
+  const path = el.dataset.bind;
+  if (!path) return;
+  let val = el.type === 'checkbox' ? el.checked : el.value;
+  if (el.dataset.number === '1' || el.type === 'number') {
+    val = el.value === '' ? '' : Number(el.value);
+  }
+  if (path.startsWith('schemeDraft.')) {
+    if (!state.schemeDraft) return;
+    setNested(state.schemeDraft, path.slice('schemeDraft.'.length), val);
+    markSchemeDirty();
+  } else if (path.startsWith('settingsDraft.')) {
+    setNested(state.settingsDraft, path.slice('settingsDraft.'.length), val);
+    state.settingsDirty = true;
+  } else if (path.startsWith('wb.')) {
+    setNested(state.wb, path.slice('wb.'.length), val);
+  }
+}
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el && el.dataset && el.dataset.bind) handleBind(el);
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (!el || !el.dataset) return;
+  const change = el.dataset.change;
+  if (!change) {
+    if (el.dataset.bind && el.type === 'date') handleBind(el);
+    return;
+  }
+  if (el.dataset.bind) handleBind(el);
+
+  if (change === 'auto-check-update') {
+    try {
+      const res = await window.api.setAutoCheckUpdates(!!el.checked);
+      if (res && res.state) applyServerState(res.state);
+      if (res && res.update) state.update = res.update;
+      renderTopbar();
+      renderSidebar();
+      const panel = document.getElementById('update-panel');
+      if (panel) panel.innerHTML = renderUpdatePanel();
+      toast(el.checked ? '已开启：启动时自动检查并下载更新。' : '已关闭自动检查更新，仍可随时手动点击「检查更新」。', 'success');
+    } catch (err) {
+      toast(err.message || '保存更新设置失败', 'error');
+    }
+    return;
+  }
+
+  if (change === 'scheme-link') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const newLink = String(d.linkUrl || '').trim();
+    if (newLink !== (d._snapshotLink || '')) {
+      d.fileId = '';
+      d.driveId = '';
+      d.loadedAt = 0;
+      d.sheets = [];
+      d.dateColumns = [];
+      d.rows = [];
+      d.headerSample = [];
+      d._warnings = [];
+      d._snapshotLink = newLink;
+      d._snapshotFileId = '';
+      state.schemeAnalyzeError = '';
+      state.schemeDirty = true;
+      renderView();
+    }
+    return;
+  }
+
+  if (change === 'scheme-fileid') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const fid = String(d.fileId || '').trim();
+    if (fid && fid !== (d._snapshotFileId || '')) {
+      // 手动填写新的文件 ID：清掉旧解析结果，等待重新读取
+      d.loadedAt = 0;
+      d.sheets = [];
+      d.dateColumns = [];
+      d.rows = [];
+      d.headerSample = [];
+      d._warnings = [];
+      d._snapshotFileId = fid;
+      state.schemeAnalyzeError = '';
+      renderView();
+    }
+    return;
+  }
+
+  if (change === 'scheme-structure') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    if (d.loadedAt || String(d.linkUrl || '').trim() || String(d.fileId || '').trim()) {
+      await runAnalyze();
+    } else {
+      renderView();
+    }
+    return;
+  }
+
+  if (change === 'scheme-sheet') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    d.worksheetName = el.value;
+    markSchemeDirty();
+    if (d.loadedAt) await runAnalyze();
+    else renderView();
+    return;
+  }
+
+  if (change === 'row-enabled') {
+    const d = state.schemeDraft;
+    const idx = Number(el.dataset.index);
+    if (d && d.rows && d.rows[idx]) {
+      d.rows[idx].enabled = el.checked;
+      markSchemeDirty();
+      renderView();
+    }
+    return;
+  }
+
+  if (change === 'row-type') {
+    const d = state.schemeDraft;
+    const idx = Number(el.dataset.index);
+    if (d && d.rows && d.rows[idx]) {
+      d.rows[idx].type = el.value === 'text' ? 'text' : 'number';
+      markSchemeDirty();
+    }
+    return;
+  }
+
+  if (change === 'wb-scheme') {
+    state.wb.schemeId = el.value;
+    resetWbTransient();
+    renderView();
+    return;
+  }
+
+  if (change === 'wb-dates') {
+    const wb = state.wb;
+    if (wb.startDate && wb.endDate && wb.endDate < wb.startDate) {
+      // 如果改的是开始日期，自动把结束日期拉到开始日期；否则以开始日期为准
+      wb.endDate = wb.startDate;
+    }
+    if (!wb.endDate) wb.endDate = wb.startDate;
+    wb.genResult = null;
+    renderView();
+    return;
+  }
+});
+
+/* 拖拽导入 */
+function bindDropzone() {
+  const view = document.getElementById('view');
+  let dragDepth = 0;
+  const isDropzone = (t) => t && t.closest && t.closest('#dropzone');
+  view.addEventListener('dragenter', (e) => {
+    const dz = isDropzone(e.target);
+    if (!dz || dz.classList.contains('locked')) return;
+    e.preventDefault();
+    dragDepth++;
+    dz.classList.add('drag');
+  });
+  view.addEventListener('dragover', (e) => {
+    const dz = isDropzone(e.target);
+    if (!dz || dz.classList.contains('locked')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  view.addEventListener('dragleave', (e) => {
+    const dz = isDropzone(e.target);
+    if (!dz) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dz.classList.remove('drag');
+  });
+  view.addEventListener('drop', async (e) => {
+    const dz = isDropzone(e.target);
+    if (!dz || dz.classList.contains('locked')) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dz.classList.remove('drag');
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    if (!/\.xlsx$/i.test(file.name)) {
+      toast('仅支持 .xlsx 格式的模板文件。', 'error');
+      return;
+    }
+    const path = window.api.getFilePath(file);
+    if (!path) {
+      toast('无法读取文件路径，请点击上传区域选择文件。', 'error');
+      return;
+    }
+    await handleTemplateFile(path);
+  });
+}
+
+/* ============================================================
+ * 事件绑定：点击动作
+ * ============================================================ */
+
+const ACTIONS = {
+  async goto(el) {
+    await navigate(el.dataset.view);
+  },
+
+  async 'goto-workbench'(el) {
+    const id = el.dataset.id;
+    if (id && getScheme(id)) {
+      state.wb.schemeId = id;
+      resetWbTransient();
+    }
+    await navigate('workbench');
+    if (el.dataset.mode === 'import') {
+      setTimeout(() => ACTIONS['pick-template'](), 120);
+    }
+  },
+
+  async 'goto-scheme'(el) {
+    const id = el.dataset.id;
+    if (id && getScheme(id)) {
+      if (state.schemeDirty && state.schemeDraft && state.schemeDraft.id !== id) {
+        const ok = await guardSchemeDirty();
+        if (!ok) return;
+      }
+      state.activeSchemeId = id;
+      selectDraft(getScheme(id));
+    }
+    state.view = 'schemes';
+    renderAll();
+    document.getElementById('view').scrollTop = 0;
+  },
+
+  async 'hero-start'() {
+    if (!state.schemes.length) {
+      await ACTIONS['new-scheme']();
+      return;
+    }
+    if (!getWbScheme()) state.wb.schemeId = state.schemes[0].id;
+    await navigate('workbench');
+  },
+
+  async 'hero-import'() {
+    if (!state.schemes.length) {
+      await ACTIONS['new-scheme']();
+      return;
+    }
+    if (!getWbScheme()) state.wb.schemeId = state.schemes[0].id;
+    await navigate('workbench');
+    setTimeout(() => ACTIONS['pick-template'](), 150);
+  },
+
+  async 'new-scheme'() {
+    if (state.view === 'schemes') {
+      const ok = await guardSchemeDirty();
+      if (!ok) return;
+    }
+    const now = Date.now();
+    const draft = {
+      id: '',
+      name: '未命名方案',
+      linkUrl: '',
+      fileId: '',
+      driveId: '',
+      worksheetName: '',
+      headerRow: 1,
+      labelCol: 1,
+      dateColumns: [],
+      rows: [],
+      sheets: [],
+      headerSample: [],
+      lastRow: 0,
+      lastCol: 0,
+      loadedAt: 0,
+      createdAt: now,
+      updatedAt: now,
+      _snapshotLink: '',
+      _snapshotFileId: '',
+      _warnings: [],
+      _isNew: true,
+    };
+    state.activeSchemeId = null;
+    state.schemeDraft = draft;
+    state.schemeDirty = true;
+    state.schemeAnalyzeError = '';
+    state.view = 'schemes';
+    renderAll();
+    document.getElementById('view').scrollTop = 0;
+  },
+
+  async 'select-scheme'(el) {
+    const id = el.dataset.id;
+    const s = getScheme(id);
+    if (!s) return;
+    if (state.schemeDraft && state.schemeDraft.id === id) return;
+    const ok = await guardSchemeDirty();
+    if (!ok) return;
+    state.activeSchemeId = id;
+    selectDraft(s);
+    state.schemeAnalyzeError = '';
+    renderAll();
+  },
+
+  async 'analyze-link'() {
+    const d = state.schemeDraft;
+    if (!d) return;
+    await runAnalyze();
+  },
+
+  async 'refresh-sheet'() {
+    await runAnalyze();
+  },
+
+  async 'add-row'() {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const maxRow = (d.rows || []).reduce((m, r) => Math.max(m, Number(r.row) || 0), 0);
+    d.rows = d.rows || [];
+    d.rows.push({ row: Math.max(maxRow + 1, 2), label: '', type: 'number', enabled: true });
+    markSchemeDirty();
+    renderView();
+    const inputs = document.querySelectorAll('.rows-table .row-label-input');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  },
+
+  async 'remove-row'(el) {
+    const d = state.schemeDraft;
+    const idx = Number(el.dataset.index);
+    if (!d || !d.rows || !d.rows[idx]) return;
+    d.rows.splice(idx, 1);
+    markSchemeDirty();
+    renderView();
+  },
+
+  async 'save-scheme'() {
+    await saveSchemeFlow();
+  },
+
+  async 'reset-scheme'() {
+    const d = state.schemeDraft;
+    if (!d || !d.id) return;
+    const ok = await showConfirm({ title: '还原修改？', message: '将丢弃当前未保存的修改，恢复为上次保存的方案内容。', confirmText: '还原', cancelText: '取消' });
+    if (!ok) return;
+    const saved = getScheme(d.id);
+    if (saved) {
+      selectDraft(saved);
+      renderAll();
+      toast('已还原为上次保存的内容。', 'info');
+    }
+  },
+
+  async 'duplicate-scheme'(el) {
+    if (state.schemeDirty) {
+      const ok = await showConfirm({ title: '先保存当前修改？', message: '复制的是上次保存的方案。当前有未保存的修改，继续复制会丢失这些修改。', confirmText: '放弃修改并复制', cancelText: '取消', danger: true });
+      if (!ok) return;
+    }
+    try {
+      const copy = await window.api.duplicateScheme(el.dataset.id);
+      await refreshServerState();
+      state.activeSchemeId = copy.id;
+      selectDraft(copy);
+      renderAll();
+      toast(`已复制为「${copy.name}」。`, 'success');
+    } catch (err) {
+      toast(err.message || '复制失败', 'error');
+    }
+  },
+
+  async 'delete-scheme'(el) {
+    const id = el.dataset.id;
+    const name = el.dataset.name || '这个方案';
+    const ok = await showConfirm({
+      title: `删除「${name}」？`,
+      message: '删除后无法恢复；已生成的历史记录会保留。',
+      confirmText: '删除方案',
+      cancelText: '取消',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const s = await window.api.deleteScheme(id);
+      applyServerState(s);
+      state.schemeDirty = false;
+      if (state.schemes.length) {
+        const next = state.schemes[0];
+        state.activeSchemeId = next.id;
+        selectDraft(next);
+        if (state.wb.schemeId === id) {
+          state.wb.schemeId = next.id;
+          resetWbTransient();
+        }
+      } else {
+        state.activeSchemeId = null;
+        state.schemeDraft = null;
+        if (state.wb.schemeId === id) {
+          state.wb.schemeId = null;
+          resetWbTransient();
+        }
+      }
+      renderAll();
+      toast('方案已删除。', 'success');
+    } catch (err) {
+      toast(err.message || '删除失败', 'error');
+    }
+  },
+
+  async 'copy-text'(el) {
+    await copyText(el.dataset.text || '', '已复制');
+  },
+
+  async 'quick-date'(el) {
+    const today = state.app.today || fmtDate(Date.now());
+    const mode = el.dataset.mode;
+    let start = today;
+    let end = today;
+    if (mode === 'yesterday') {
+      start = end = addDays(today, -1);
+    } else if (mode === 'week') {
+      const p = parseYmd(today);
+      const dt = new Date(Date.UTC(p.y, p.m - 1, p.d));
+      const dow = dt.getUTCDay() || 7; // 周一=1 ... 周日=7
+      start = addDays(today, 1 - dow);
+      end = addDays(start, 6);
+    } else if (mode === '7days') {
+      start = addDays(today, -6);
+      end = today;
+    }
+    state.wb.startDate = start;
+    state.wb.endDate = end;
+    state.wb.genResult = null;
+    renderView();
+  },
+
+  async 'generate-template'() {
+    const scheme = getWbScheme();
+    if (!scheme || state.wb.generating) return;
+    const info = wbDateInfo(scheme);
+    if (info.error) {
+      toast(info.error, 'error');
+      return;
+    }
+    state.wb.generating = true;
+    state.wb.genResult = null;
+    renderView();
+    try {
+      const res = await window.api.generateTemplate({ schemeId: scheme.id, startDate: info.start, endDate: info.end });
+      state.wb.generating = false;
+      if (res.canceled) {
+        renderView();
+        return;
+      }
+      state.wb.genResult = res;
+      await refreshServerState();
+      renderView();
+      toast(`模板已生成：${res.fileName}（${res.totalRows} 行）`, 'success');
+    } catch (err) {
+      state.wb.generating = false;
+      renderView();
+      toast(err.message || '生成模板失败', 'error');
+    }
+  },
+
+  async 'show-in-folder'(el) {
+    try {
+      await window.api.showItemInFolder(el.dataset.path);
+    } catch (err) {
+      toast(err.message || '打开文件夹失败', 'error');
+    }
+  },
+
+  async 'pick-template'() {
+    if (state.wb.previewLoading || state.wb.writing) return;
+    if (!state.auth.authorized) {
+      toast('请先完成 WPS 授权，再导入模板。', 'info');
+      await navigate('settings');
+      return;
+    }
+    try {
+      const res = await window.api.pickTemplateFile();
+      if (res.canceled) return;
+      await handleTemplateFile(res.filePath);
+    } catch (err) {
+      toast(err.message || '选择文件失败', 'error');
+    }
+  },
+
+  async 'clear-preview'() {
+    if (state.wb.writing) return;
+    state.wb.preview = null;
+    state.wb.error = '';
+    state.wb.errorKind = '';
+    renderView();
+  },
+
+  async 'write-now'() {
+    const p = state.wb.preview;
+    if (!p || state.wb.writing) return;
+    if (!p.canWrite) {
+      toast('预览中仍有问题，请修正后重新导入。', 'error');
+      return;
+    }
+    if (p.summary.overwriteCount > 0) {
+      const list = p.cells.filter((c) => c.overwrite).map((c) => `${c.cellRef}（${c.date} · ${c.label}）：${c.currentValue || '空'} → ${c.displayValue}`);
+      const ok = await showConfirm({
+        title: `确认覆盖 ${p.summary.overwriteCount} 个已有内容的单元格？`,
+        message: '以下单元格当前已有不同内容，写入后将被新值覆盖。',
+        confirmText: '确认覆盖并写入',
+        cancelText: '再检查一下',
+        danger: true,
+        list: list.slice(0, 12),
+        more: Math.max(0, list.length - 12),
+      });
+      if (!ok) return;
+    }
+    await doWrite();
+  },
+
+  async 'new-import'() {
+    state.wb.preview = null;
+    state.wb.result = null;
+    state.wb.error = '';
+    state.wb.errorKind = '';
+    renderView();
+    document.getElementById('view').scrollTop = 0;
+  },
+
+  async 'open-online'() {
+    const scheme = getWbScheme();
+    const link = (scheme && scheme.linkUrl) || '';
+    if (!link) {
+      toast('当前方案没有填写在线表格链接，请手动打开金山文档。', 'info');
+      return;
+    }
+    try {
+      await window.api.openExternal(link);
+    } catch (err) {
+      toast(err.message || '打开链接失败', 'error');
+    }
+  },
+
+  async 'history-filter'(el) {
+    state.historyFilter = el.dataset.key || 'all';
+    renderView();
+  },
+
+  async 'clear-history'() {
+    const ok = await showConfirm({ title: '清空执行记录？', message: '只会清空本机的历史记录，不影响已保存的方案和在线表格数据。', confirmText: '清空记录', cancelText: '取消', danger: true });
+    if (!ok) return;
+    try {
+      const s = await window.api.clearHistory();
+      applyServerState(s);
+      renderAll();
+      toast('执行记录已清空。', 'success');
+    } catch (err) {
+      toast(err.message || '清空失败', 'error');
+    }
+  },
+
+  async 'toggle-secret'() {
+    state.showSecret = !state.showSecret;
+    renderView();
+  },
+
+  async 'save-settings'() {
+    await saveSettingsFlow(false);
+  },
+
+  async 'start-auth'() {
+    if (state.authModal) {
+      if (state.authModal.status !== 'error') return;
+      state.authModal = null;
+      renderModal();
+    }
+    await startAuthFlow();
+  },
+
+  async 'reopen-browser'() {
+    const am = state.authModal;
+    if (!am || !am.authUrl) return;
+    try {
+      await window.api.openExternal(am.authUrl);
+    } catch (err) {
+      toast(err.message || '打开浏览器失败，请复制链接手动打开。', 'error');
+    }
+  },
+
+  async 'copy-auth-url'() {
+    const am = state.authModal;
+    if (!am || !am.authUrl) return;
+    await copyText(am.authUrl, '授权链接已复制');
+  },
+
+  async 'submit-manual-callback'() {
+    await submitManualCallback();
+  },
+
+  async 'cancel-auth'() {
+    if (!state.authModal) return;
+    state.authModal = null;
+    renderModal();
+    renderAll();
+    try {
+      await window.api.cancelAuth();
+    } catch (_) {
+      /* ignore */
+    }
+  },
+
+  async 'clear-auth'() {
+    const ok = await showConfirm({ title: '解除 WPS 授权？', message: '解除后需要重新点击「授权登录」。本机保存的方案、模板和记录不会受影响。', confirmText: '解除授权', cancelText: '取消', danger: true });
+    if (!ok) return;
+    try {
+      const s = await window.api.clearAuth();
+      applyServerState(s);
+      state.testResult = null;
+      renderAll();
+      toast('已解除 WPS 授权。', 'success');
+    } catch (err) {
+      toast(err.message || '解除授权失败', 'error');
+    }
+  },
+
+  async 'test-connection'() {
+    if (state.testing) return;
+    state.testing = true;
+    state.testResult = null;
+    renderView();
+    try {
+      const { result, state: s } = await window.api.testConnection();
+      applyServerState(s);
+      state.testing = false;
+      state.testResult = result;
+      renderAll();
+    } catch (err) {
+      state.testing = false;
+      state.testResult = { ok: false, message: err.message || '测试失败' };
+      renderView();
+    }
+  },
+
+  async 'save-manual-token'() {
+    const token = String(state.settingsDraft.manualToken || '').trim();
+    if (token.length < 10) {
+      toast('请粘贴完整的 Access Token。', 'error');
+      return;
+    }
+    try {
+      const s = await window.api.setManualToken(token);
+      applyServerState(s);
+      syncSettingsDraft();
+      state.testResult = null;
+      renderAll();
+      toast('Access Token 已保存（约 2 小时有效）。', 'success');
+    } catch (err) {
+      toast(err.message || '保存 Token 失败', 'error');
+    }
+  },
+
+  async 'open-wps-open'() {
+    try {
+      await window.api.openExternal('https://open.wps.cn/');
+    } catch (err) {
+      toast(err.message || '打开链接失败', 'error');
+    }
+  },
+
+  async 'check-update'() {
+    if (state.update && (state.update.status === 'checking' || state.update.status === 'downloading')) return;
+    try {
+      const st = await window.api.checkForUpdates();
+      if (st) state.update = st;
+      renderTopbar();
+      renderSidebar();
+      const panel = document.getElementById('update-panel');
+      if (panel) panel.innerHTML = renderUpdatePanel();
+      if (!st) return;
+      if (st.status === 'disabled') toast('当前是开发模式或免安装运行，只有安装版才支持检查更新。', 'info');
+      else if (st.status === 'not-available') toast(`当前已是最新版本 v${st.currentVersion}。`, 'success');
+      else if (st.status === 'available' || st.status === 'downloading') toast(`发现新版本 v${st.version}，正在后台下载…`, 'info');
+      else if (st.status === 'downloaded') toast(`新版本 v${st.version} 已下载完成，可以重启安装。`, 'success');
+      else if (st.status === 'error') toast(st.error || '检查更新失败', 'error');
+    } catch (err) {
+      toast(err.message || '检查更新失败', 'error');
+    }
+  },
+
+  async 'install-update'() {
+    try {
+      await window.api.installUpdate();
+      toast('正在退出并安装更新，软件会自动重新启动…', 'info');
+    } catch (err) {
+      toast(err.message || '安装更新失败', 'error');
+    }
+  },
+
+  async 'open-release'() {
+    const url = (state.update && state.update.releaseUrl) || 'https://github.com/xudewu/fillhero-wps-autofill/releases';
+    try {
+      await window.api.openExternal(url);
+    } catch (err) {
+      toast(err.message || '打开链接失败', 'error');
+    }
+  },
+
+  async 'modal-ok'() {
+    closeModal(true);
+  },
+
+  async 'modal-cancel'() {
+    closeModal(false);
+  },
+};
+
+document.addEventListener('click', async (e) => {
+  const navBtn = e.target.closest('#nav .nav-item');
+  if (navBtn) {
+    await navigate(navBtn.dataset.view);
+    return;
+  }
+  const statusBtn = e.target.closest('#sidebar-status');
+  if (statusBtn) {
+    await navigate(statusBtn.dataset.goto || 'settings');
+    return;
+  }
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+  const handler = ACTIONS[action];
+  if (!handler) return;
+  if (el.disabled) return;
+  e.preventDefault();
+  try {
+    await handler(el, e);
+  } catch (err) {
+    console.error(err);
+    toast(err.message || String(err), 'error');
+  }
+});
+
+// 弹窗输入框回车提交回调
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  if (e.target && e.target.id === 'manual-callback-input') {
+    e.preventDefault();
+    submitManualCallback();
+  }
+  if (e.target && e.target.closest && e.target.closest('.modal-backdrop') && e.target.tagName === 'INPUT') {
+    // 避免在弹窗输入框回车触发意外关闭
+  }
+});
+
+// 启动
+bindDropzone();
+boot();

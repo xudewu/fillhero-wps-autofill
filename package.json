@@ -1,0 +1,85 @@
+{
+  "name": "fillhero-wps-autofill",
+  "version": "1.1.0",
+  "description": "填表侠 · WPS 自动填表助手：设置行、生成模板、导入数据、按日期自动回填金山文档在线表格",
+  "main": "src/main/main.js",
+  "author": "FillHero",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/core.test.js tests/flow.test.js tests/updater.test.js",
+    "icon": "node scripts/make-icon.js",
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "release": "electron-builder --win nsis --x64 --publish always",
+    "pack": "electron-builder --dir --win --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "exceljs": "^4.4.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "png-to-ico": "^3.0.1",
+    "sharp": "^0.34.4"
+  },
+  "build": {
+    "appId": "com.fillhero.wpsautofill",
+    "productName": "填表侠",
+    "copyright": "Copyright © 2026 FillHero",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/icon.ico",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "xudewu",
+        "repo": "fillhero-wps-autofill",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "填表侠-WPS自动填表助手-Setup-${version}.${ext}",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "填表侠",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "language": "2052",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "unicode": true,
+      "displayLanguageSelector": false,
+      "artifactName": "填表侠-WPS自动填表助手-Setup-${version}.${ext}"
+    }
+  }
+}
