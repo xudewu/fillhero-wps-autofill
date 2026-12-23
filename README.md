@@ -47,16 +47,18 @@
 
 - **自动检查**：安装版启动约 6 秒后自动检查最新 Release（`latest.yml`）。发现新版本会在后台自动下载，下载进度显示在右上角和「WPS 配置 → 软件更新」卡片里；下载完成后右上角出现「重启更新 vX.Y.Z」按钮，点击后软件退出、静默安装并自动重新打开，本机方案和配置保留。也可以在「软件更新」里关闭「启动时自动检查并后台下载更新」。
 - **手动检查**：「WPS 配置 → 软件更新 → 检查更新」，会明确提示「已是最新版本 / 发现新版本并开始下载 / 检查失败原因」。
-- **发布新版本**（维护者）：
+- **发布新版本**（维护者）：仓库配置了「版本号驱动」的自动发布——只要 `main` 上的 `package.json` 版本号还没发布过，GitHub Actions（`.github/workflows/release.yml`）就会自动跑测试、构建 NSIS 安装包并发布 Release（包含 `exe`、`blockmap`、`latest.yml`）。已安装旧版本的用户下次启动即可收到更新。
+
+  最省事的方式是双击项目根目录的 **`发布更新.bat`**（等价于在项目根目录执行）：
 
   ```bash
-  # 1. 修改代码并更新版本号（同步写入 package.json 与 package-lock.json）
-  npm version patch --no-git-tag-version   # 或 minor / major
-  git add -A && git commit -m "chore: release vX.Y.Z"
-  git tag vX.Y.Z && git push origin main --tags
+  node scripts/publish.js          # 只提交并推送代码改动（版本号不变，不触发新 Release）
+  node scripts/publish.js patch    # 升级补丁版本号（1.1.0 → 1.1.1）并推送，自动构建发布
+  node scripts/publish.js minor    # 升级次版本号（1.1.0 → 1.2.0）并推送
+  node scripts/publish.js major    # 升级主版本号（1.1.0 → 2.0.0）并推送
   ```
 
-  推送 tag 后，GitHub Actions（`.github/workflows/release.yml`）会在 Windows 运行器上跑测试、构建 NSIS 安装包并发布 Release（包含 `exe`、`blockmap`、`latest.yml`）。已安装旧版本的用户下次启动即可收到更新。
+  脚本会自动：连接 GitHub 检查远程状态 → 首次网页上传造成的两条历史自动对齐 → 升级版本号（可选）→ 提交改动 → 推送到 `origin main`；推送失败时会给出中文排查提示。也可以手动执行 `git add -A && git commit && git push origin main`。
 
 - 说明：更新只对**安装版**生效（开发模式或免安装目录运行时会显示「当前是开发模式或免安装运行」）；更新包未做代码签名，安装时 Windows 可能弹出未知发布者提示。
 
@@ -75,10 +77,11 @@
 
 ```bash
 npm install            # 安装依赖
-npm test               # 22 项自动化测试（核心算法 + Mock WPS 全流程 + 更新状态机）
+npm test               # 23 项自动化测试（核心算法 + Mock WPS 全流程 + 更新状态机）
 npm start              # 开发模式启动
 npm run dist           # 本地构建 NSIS 安装包（产物在 dist/，不发布）
 npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
+node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布（也可双击 发布更新.bat）
 node scripts/mock-wps.js 18080   # 本地 Mock WPS 服务，配合界面联调
 ```
 
