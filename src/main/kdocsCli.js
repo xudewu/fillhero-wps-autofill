@@ -1,0 +1,486 @@
+'use strict';
+
+/**
+ * 金山文档官方 kdocs-cli 桥接层。
+ * - 认证：官方 `kdocs-cli auth login`（仅支持 WPS 个人账号 OAuth 授权），Token 由官方 CLI 直接写入 Windows 系统密钥链（凭据管理器），软件全程不接触明文 Token。
+ * - 调用：通过子进程调用官方 CLI，参数经 stdin 传入 JSON（避免命令行长度限制与转义问题），stdout 解析单行/多行 JSON。
+ * - 分发：安装包通过 extraResources 内置官方原版 exe；若本机缺失（如开发环境直接 npm start），自动从金山官方 CDN 下载固定版本并做双重 SHA256 校验。
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const { execFile, spawn } = require('child_process');
+const { makeError } = require('./errors');
+
+const CLI_VERSION = '2.10.4';
+const CLI_ZIP_URL = `https://wpsai.wpscdn.cn/skillhub/pro/v${CLI_VERSION}/releases/kdocs-cli-${CLI_VERSION}-windows-amd64.zip`;
+const CLI_ZIP_SHA256 = '0783d76d2e617c9dacb27fb2ba4d2774c032ea9c068d92cc196e44f4f0476b2b';
+const CLI_EXE_SHA256 = '4a00fb17e2f27a6541858f77e3befbed8c76dbc11a4a994914b6ccec5e6b09a2';
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** 无代理环境变量（避免宿主终端里残留的本地代理端口导致 CLI 网络失败） */
+function cleanChildEnv(base = process.env) {
+  const env = { ...base };
+  for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
+    delete env[k];
+  }
+  return env;
+}
+
+/** 从单文件 zip 中提取 kdocs-cli.exe（纯 Node 实现，无需第三方解压依赖） */
+function extractExeFromZip(zipBuf) {
+  // 从尾部找 EOCD (0x06054b50)
+  let eocd = -1;
+  const minPos = Math.max(0, zipBuf.length - 65557);
+  for (let i = zipBuf.length - 22; i >= minPos; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('下载的 kdocs-cli 压缩包格式无效（缺少 ZIP 目录）。');
+  const count = zipBuf.readUInt16LE(eocd + 10);
+  let ptr = zipBuf.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count; n++) {
+    if (zipBuf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const method = zipBuf.readUInt16LE(ptr + 10);
+    const compSize = zipBuf.readUInt32LE(ptr + 20);
+    const uncompSize = zipBuf.readUInt32LE(ptr + 24);
+    const nameLen = zipBuf.readUInt16LE(ptr + 28);
+    const extraLen = zipBuf.readUInt16LE(ptr + 30);
+    const commentLen = zipBuf.readUInt16LE(ptr + 32);
+    const localOffset = zipBuf.readUInt32LE(ptr + 42);
+    const name = zipBuf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    if (name === 'kdocs-cli.exe') {
+      if (zipBuf.readUInt32LE(localOffset) !== 0x04034b50) throw new Error('ZIP 本地文件头损坏。');
+      const lName = zipBuf.readUInt16LE(localOffset + 26);
+      const lExtra = zipBuf.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + lName + lExtra;
+      const raw = zipBuf.subarray(dataStart, dataStart + compSize);
+      const out = method === 0 ? Buffer.from(raw) : method === 8 ? zlib.inflateRawSync(raw) : null;
+      if (!out) throw new Error(`不支持的 ZIP 压缩方式：${method}`);
+      if (out.length !== uncompSize) throw new Error('解压后的 kdocs-cli.exe 大小不一致。');
+      return out;
+    }
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+  throw new Error('压缩包中未找到 kdocs-cli.exe。');
+}
+
+function parseJsonLoose(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  try {
+    return JSON.parse(s);
+  } catch (_) {
+    const first = s.indexOf('{');
+    const last = s.lastIndexOf('}');
+    if (first >= 0 && last > first) {
+      try {
+        return JSON.parse(s.slice(first, last + 1));
+      } catch (__) {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+/** 把 CLI 错误码映射为统一的中文业务错误 */
+function mapCliError({ code, message, stderrText, stdoutText, isTimeout, exitCode }) {
+  const raw = String(message || stderrText || '').trim();
+  const detail = [stderrText, stdoutText].filter(Boolean).join('\n').slice(0, 1500);
+  if (isTimeout) {
+    return makeError('network', '连接金山文档超时，请检查网络后重试。', { code: code || 'TIMEOUT', detail });
+  }
+  if (code === 400006 || /鉴权失败|token.*(过期|失效|无效)|未登录|登录已过期|请先登录|authentication/i.test(raw)) {
+    return makeError('auth', '金山文档登录状态已失效，请在「WPS 配置」重新点击「登录金山文档」完成授权。', { code, detail });
+  }
+  if (code === 429001) {
+    return makeError('quota', raw || '今日金山文档接口调用额度已用尽，请明日额度刷新后再试（或按提示升级会员）。', { code, detail });
+  }
+  if (code === 429002) {
+    return makeError('rate', raw || '请求过于频繁触发了限流保护，请稍等片刻再试。', { code, detail });
+  }
+  if (code === 403001) {
+    return makeError('permission', '检测到企业账号受控限制：本软件仅支持 WPS 个人账号授权，请切换到个人金山文档账号后重新登录。', { code, detail });
+  }
+  if (code === 403 || code === 401 || /权限不足|无权访问|没有.*权限|forbidden/i.test(raw)) {
+    return makeError('permission', raw || '当前金山文档账号没有该表格的访问或编辑权限，请联系文件所有者开通权限。', { code, detail });
+  }
+  if (code === 404 || /文件.*不存在|链接不存在|链接失效|已删除|not found/i.test(raw)) {
+    return makeError('notfound', '找不到这个在线表格或链接已失效，请确认链接正确、文件未删除且已开启分享。', { code, detail });
+  }
+  const fallback = raw || (exitCode !== undefined ? `金山文档工具执行失败（退出码 ${exitCode}）` : '金山文档工具执行失败');
+  return makeError('api', fallback, { code, detail });
+}
+
+class KdocsCliBridge {
+  constructor({ userDataDir, fetchImpl, execFileImpl, spawnImpl, resourcesPath, appDir } = {}) {
+    this.userDataDir = userDataDir;
+    this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
+    this._execFile = execFileImpl || execFile;
+    this._spawn = spawnImpl || spawn;
+    this.resourcesPath = resourcesPath || process.resourcesPath || '';
+    this.appDir = appDir || path.resolve(__dirname, '..', '..');
+    this._cliPath = null;
+    this._downloadPromise = null;
+    this._authStatusCache = { time: 0, value: null };
+
+    // 登录状态（推送给渲染层展示）
+    this._loginProc = null;
+    this._authInfo = { loggingIn: false, authUrl: '', lastError: '', startedAt: 0 };
+    this._authListener = null;
+  }
+
+  setAuthListener(fn) {
+    this._authListener = fn;
+  }
+
+  _emitAuth(extra = {}) {
+    const st = { ...this._authInfo, ...extra };
+    if (this._authListener) {
+      try {
+        this._authListener(st);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  }
+
+  getAuthState() {
+    return { ...this._authInfo };
+  }
+
+  _candidatePaths() {
+    const list = [];
+    if (process.env.FILLHERO_KDOCS_CLI) list.push(process.env.FILLHERO_KDOCS_CLI);
+    if (this.resourcesPath) list.push(path.join(this.resourcesPath, 'kdocs-cli', 'kdocs-cli.exe'));
+    list.push(path.join(this.appDir, 'vendor', 'kdocs-cli', 'kdocs-cli.exe'));
+    if (this.userDataDir) list.push(path.join(this.userDataDir, 'bin', 'kdocs-cli.exe'));
+    return list;
+  }
+
+  async ensureBinary() {
+    for (const p of this._candidatePaths()) {
+      try {
+        if (!p || !fs.existsSync(p)) continue;
+        if (sha256Hex(fs.readFileSync(p)) === CLI_EXE_SHA256) {
+          this._cliPath = p;
+          return p;
+        }
+      } catch (_) {
+        /* try next candidate */
+      }
+    }
+    if (!this.userDataDir) {
+      throw makeError('config', '找不到官方金山文档工具 kdocs-cli，且未配置下载目录。');
+    }
+    if (!this._downloadPromise) {
+      this._downloadPromise = this._downloadAndInstall().finally(() => {
+        this._downloadPromise = null;
+      });
+    }
+    return this._downloadPromise;
+  }
+
+  async _downloadAndInstall() {
+    let res;
+    try {
+      res = await this.fetchImpl(CLI_ZIP_URL, { signal: AbortSignal.timeout(120000) });
+    } catch (err) {
+      throw makeError('network', '首次运行需要下载金山文档官方组件（约 4MB），当前网络连接失败，请检查网络后重试。', {
+        detail: String(err && err.message ? err.message : err),
+      });
+    }
+    if (!res || !res.ok) {
+      throw makeError('network', `下载金山文档官方组件失败（HTTP ${res ? res.status : '无响应'}），请稍后重试。`);
+    }
+    const zipBuf = Buffer.from(await res.arrayBuffer());
+    if (sha256Hex(zipBuf) !== CLI_ZIP_SHA256) {
+      throw makeError('api', '官方组件压缩包校验未通过，为确保安全已中止使用，请稍后重试。');
+    }
+    let exeBuf;
+    try {
+      exeBuf = extractExeFromZip(zipBuf);
+    } catch (err) {
+      throw makeError('api', `解压官方组件失败：${err.message}`);
+    }
+    if (sha256Hex(exeBuf) !== CLI_EXE_SHA256) {
+      throw makeError('api', '官方组件程序校验未通过，已中止使用。');
+    }
+    const targetDir = path.join(this.userDataDir, 'bin');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const target = path.join(targetDir, 'kdocs-cli.exe');
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, exeBuf);
+    fs.renameSync(tmp, target);
+    this._cliPath = target;
+    return target;
+  }
+
+  _execCli(args, { input, timeoutMs = 45000 } = {}) {
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = this._execFile(
+          this._cliPath,
+          args,
+          {
+            encoding: 'utf8',
+            timeout: timeoutMs,
+            maxBuffer: 64 * 1024 * 1024,
+            windowsHide: true,
+            env: cleanChildEnv(),
+          },
+          (err, stdout, stderr) => {
+            const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
+            const isTimeout = !!(err && (err.killed || err.signal === 'SIGTERM') && timeoutMs);
+            resolve({ code: err ? code : 0, stdout: stdout || '', stderr: stderr || '', isTimeout, err });
+          }
+        );
+      } catch (err) {
+        resolve({ code: 1, stdout: '', stderr: String(err && err.message ? err.message : err), isTimeout: false, err });
+        return;
+      }
+      try {
+        if (input !== undefined) child.stdin.write(input);
+        child.stdin.end();
+      } catch (_) {
+        /* stdin 已关闭时忽略 */
+      }
+    });
+  }
+
+  /** 调用官方 API 工具（tool 形如 sheet.get_sheets_info），成功返回 stdout JSON */
+  async callTool(tool, params = {}, { timeoutMs = 45000 } = {}) {
+    const cliPath = await this.ensureBinary();
+    const payload = JSON.stringify(params || {});
+    let out = await this._execCli([tool], { input: payload, timeoutMs });
+    // 可执行文件被外部清理或覆盖时自动恢复一次
+    if (out.err && out.err.code === 'ENOENT') {
+      this._cliPath = null;
+      await this.ensureBinary();
+      out = await this._execCli([tool], { input: payload, timeoutMs });
+    }
+
+    if (out.code !== 0 || out.isTimeout) {
+      const errJson = parseJsonLoose(out.stderr);
+      throw mapCliError({
+        code: errJson && errJson.code !== undefined ? Number(errJson.code) : undefined,
+        message: errJson && (errJson.message || errJson.msg) ? String(errJson.message || errJson.msg) : '',
+        stderrText: out.stderr,
+        stdoutText: out.stdout,
+        isTimeout: out.isTimeout,
+        exitCode: out.code,
+      });
+    }
+
+    const json = parseJsonLoose(out.stdout);
+    if (json === null) {
+      throw makeError('api', '金山文档工具返回了无法解析的响应，请稍后重试。', { detail: out.stdout.slice(0, 500) });
+    }
+    // 少数业务错误在退出码 0 时仍可能带错误码字段
+    if (json && typeof json === 'object' && !Array.isArray(json)) {
+      const c = Number(json.code);
+      if (json.error || [400006, 429001, 429002, 403, 403001].includes(c)) {
+        throw mapCliError({ code: c || undefined, message: json.message || json.msg || String(json.error || ''), stderrText: out.stderr, stdoutText: out.stdout });
+      }
+    }
+    return json;
+  }
+
+  /** 查询密钥链中的登录状态（绝不向外返回 token 字符串） */
+  async getAuthStatus({ verify = false, force = false } = {}) {
+    const now = Date.now();
+    if (!force && !verify && this._authStatusCache.value && now - this._authStatusCache.time < 10000) {
+      return this._authStatusCache.value;
+    }
+    await this.ensureBinary();
+    const args = ['auth', 'status'];
+    if (verify) args.push('--verify');
+    const out = await this._execCli(args, { timeoutMs: 20000 });
+    if (out.code !== 0) {
+      throw mapCliError({ stderrText: out.stderr, exitCode: out.code });
+    }
+    const j = parseJsonLoose(out.stdout) || {};
+    const authenticated = !!j.authenticated;
+    const tokenValid = j.token_valid !== undefined ? !!j.token_valid : null;
+    const value = {
+      loggedIn: authenticated && tokenValid !== false,
+      authenticated,
+      tokenValid,
+      keychainAvailable: !!(j.keychain && j.keychain.available),
+      source: j.source || '',
+    };
+    this._authStatusCache = { time: now, value };
+    return value;
+  }
+
+  invalidateAuthCache() {
+    this._authStatusCache = { time: 0, value: null };
+  }
+
+  /**
+   * 启动官方 OAuth 登录：
+   * 官方 CLI 会生成 auth_code 引导页链接并自动唤起系统默认浏览器；
+   * 同时我们把链接捕获出来交给主进程，方便需要时用内置窗口打开或手动重开浏览器。
+   */
+  async startLogin({ timeoutMs = 300000 } = {}) {
+    if (this._loginProc) {
+      if (this._authInfo.authUrl) return { ...this._authInfo };
+      this.cancelLogin();
+    }
+    this.invalidateAuthCache();
+    await this.ensureBinary();
+    const self = this;
+
+    return new Promise((resolve, reject) => {
+      let proc;
+      try {
+        proc = self._spawn(self._cliPath, ['auth', 'login', '--oauth-timeout', String(timeoutMs)], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: cleanChildEnv(),
+        });
+      } catch (err) {
+        reject(makeError('auth', `启动登录组件失败：${err.message || err}`));
+        return;
+      }
+      self._loginProc = proc;
+      self._authInfo = { loggingIn: true, authUrl: '', lastError: '', startedAt: Date.now() };
+      let urlResolved = false;
+      let settled = false;
+      let buf = '';
+
+      const timer = setTimeout(() => {
+        if (!urlResolved && !settled) {
+          settled = true;
+          self.cancelLogin();
+          reject(makeError('auth', '生成登录授权链接超时，请检查网络后重试。'));
+        }
+      }, 20000);
+
+      const onChunk = (chunk) => {
+        buf += chunk.toString('utf8');
+        if (buf.length > 16384) buf = buf.slice(-16384);
+        const m = buf.match(/https?:\/\/(?:mcp-center\.wps\.cn|account\.wps\.cn)[^\s"']+/);
+        if (m && !self._authInfo.authUrl) {
+          self._authInfo.authUrl = m[0];
+          self._emitAuth();
+        }
+        if (!urlResolved && self._authInfo.authUrl) {
+          urlResolved = true;
+          clearTimeout(timer);
+          resolve({ ...self._authInfo });
+        }
+      };
+      if (proc.stderr) proc.stderr.on('data', onChunk);
+      if (proc.stdout) proc.stdout.on('data', onChunk);
+
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        if (self._loginProc === proc) self._loginProc = null;
+        if (!urlResolved && !settled) {
+          settled = true;
+          self._authInfo.loggingIn = false;
+          self._authInfo.lastError = `登录进程启动失败：${err.message || err}`;
+          self._emitAuth();
+          reject(makeError('auth', self._authInfo.lastError));
+        }
+      });
+
+      proc.on('close', async (code) => {
+        clearTimeout(timer);
+        const wasCancelledByUs = self._loginCancelRequested === true;
+        self._loginCancelRequested = false;
+        if (self._loginProc === proc) self._loginProc = null;
+        self._authInfo.loggingIn = false;
+        self.invalidateAuthCache();
+        self._emitAuth();
+
+        if (code === 0) {
+          try {
+            const st = await self.getAuthStatus({ verify: true, force: true });
+            if (st.loggedIn) {
+              self._authInfo.lastError = '';
+              self._emitAuth({ loggedIn: true, loggingIn: false, lastError: '' });
+            } else {
+              self._authInfo.lastError = '授权已完成但未读取到有效凭据，请重试登录。';
+              self._emitAuth();
+            }
+          } catch (err) {
+            self._authInfo.lastError = `验证登录状态失败：${err.message || err}`;
+            self._emitAuth();
+          }
+        } else if (!wasCancelledByUs && !self._authInfo.lastError) {
+          const j = parseJsonLoose(buf);
+          const lines = String(buf || '')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l && !/^=+$/.test(l) && !/^https?:\/\//.test(l) && !/请在浏览器中打开/.test(l) && !/Token.*密钥链/.test(l) && !/Token 已保存/.test(l));
+          const msg = (j && (j.message || j.msg)) || lines.slice(-2).join(' ') || '';
+          if (!wasCancelledByUs) {
+            self._authInfo.lastError = /取消|409/.test(msg)
+              ? '你取消了本次授权，未进行任何更改。'
+              : msg && msg.length < 200
+                ? `登录未完成：${msg}`
+                : '登录未完成或授权超时，请重新点击「登录金山文档」。';
+            self._emitAuth();
+          }
+        }
+        if (!urlResolved && !settled) {
+          settled = true;
+          reject(makeError('auth', self._authInfo.lastError || '登录已提前结束，请重试。'));
+        }
+      });
+    });
+  }
+
+  cancelLogin() {
+    if (this._loginProc) {
+      this._loginCancelRequested = true;
+      try {
+        this._loginProc.kill();
+      } catch (_) {
+        /* ignore */
+      }
+      this._loginProc = null;
+    }
+    if (this._authInfo.loggingIn) {
+      this._authInfo.loggingIn = false;
+      this._emitAuth();
+    }
+    return { ...this._authInfo };
+  }
+
+  async logout() {
+    this.cancelLogin();
+    this.invalidateAuthCache();
+    try {
+      await this.ensureBinary();
+      await this._execCli(['auth', 'logout'], { timeoutMs: 20000 });
+    } catch (_) {
+      /* ignore */
+    }
+    this._authInfo = { loggingIn: false, authUrl: '', lastError: '', startedAt: 0 };
+    this._emitAuth({ loggedOut: true });
+    return this.getAuthState();
+  }
+}
+
+module.exports = {
+  KdocsCliBridge,
+  CLI_VERSION,
+  CLI_ZIP_URL,
+  CLI_ZIP_SHA256,
+  CLI_EXE_SHA256,
+  extractExeFromZip,
+  mapCliError,
+  cleanChildEnv,
+};

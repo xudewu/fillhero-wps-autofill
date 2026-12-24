@@ -8,9 +8,11 @@ on:
     branches: [main]
     paths:
       - 'package.json'
+      - 'package-lock.json'
       - 'src/**'
       - 'assets/icon.svg'
       - 'scripts/make-icon.js'
+      - 'scripts/fetch-kdocs-cli.js'
       - '.github/workflows/release.yml'
   workflow_dispatch:
 
@@ -38,6 +40,9 @@ jobs:
 
       - name: Generate app icons
         run: npm run icon
+
+      - name: Fetch official kdocs-cli
+        run: node scripts/fetch-kdocs-cli.js
 
       - name: Check whether this version is already released
         id: check

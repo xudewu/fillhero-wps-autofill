@@ -388,12 +388,17 @@ async function analyzeScheme(wps, payload) {
   let resolvedFromLink = false;
   if (typeof wps.setLink === 'function') wps.setLink(linkUrl);
 
-  if (!fileId) {
-    if (!linkUrl) throw makeError('config', '请先填写在线表格链接，或直接填写文件 ID。');
-    const meta = await wps.resolveLink(linkUrl);
-    fileId = meta.fileId;
-    driveId = meta.driveId || driveId;
-    resolvedFromLink = true;
+  if (!fileId || linkUrl) {
+    if (!linkUrl && fileId) {
+      // 仅传了文件 ID 时直接使用
+    } else if (!linkUrl) {
+      throw makeError('config', '请先填写在线表格链接，或直接填写文件 ID。');
+    } else {
+      const meta = await wps.resolveLink(linkUrl);
+      fileId = meta.fileId;
+      driveId = meta.driveId || driveId;
+      resolvedFromLink = true;
+    }
   }
 
   const sheets = await wps.getSheets(fileId);
@@ -510,6 +515,14 @@ class FillService {
     const linkUrl = scheme.linkUrl || '';
     if (typeof this.wps.setLink === 'function') this.wps.setLink(linkUrl);
     let fileId = scheme.fileId || '';
+    if (linkUrl) {
+      try {
+        const meta = await this.wps.resolveLink(linkUrl);
+        fileId = meta.fileId;
+      } catch (err) {
+        if (!fileId) throw err;
+      }
+    }
     if (!fileId) {
       if (!linkUrl) throw makeError('scheme', '方案里还没有在线表格链接或文件 ID，请先到「填表方案」解析表格。');
       const meta = await this.wps.resolveLink(linkUrl);
@@ -853,11 +866,19 @@ class FillService {
     }
     const scheme = this.store.listSchemes().find((s) => s.fileId || s.linkUrl);
     if (!scheme) {
-      return { ok: true, message: '脚本令牌有效。还没有带在线表格链接的方案，暂未校验表格读取权限。' };
+      return { ok: true, message: '登录授权有效。还没有带在线表格链接的方案，暂未校验表格读取权限。' };
     }
     try {
       if (typeof this.wps.setLink === 'function') this.wps.setLink(scheme.linkUrl || '');
-      const sheets = await this.wps.getSheets(scheme.fileId);
+      let fid = scheme.fileId || '';
+      if (scheme.linkUrl) {
+        try {
+          fid = (await this.wps.resolveLink(scheme.linkUrl)).fileId;
+        } catch (err) {
+          if (!fid) throw err;
+        }
+      }
+      const sheets = await this.wps.getSheets(fid);
       return { ok: true, message: `连接成功：可读取「${scheme.name}」的 ${sheets.length} 个工作表，表格权限正常。` };
     } catch (err) {
       return { ok: false, kind: err.kind || 'api', message: err.message };

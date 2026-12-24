@@ -22,10 +22,11 @@ contextBridge.exposeInMainWorld('api', {
 
   getLoginState: () => call('login:getState'),
   startLogin: () => call('login:start'),
+  cancelLogin: () => call('login:cancel'),
+  openLoginExternal: () => call('login:openExternal'),
+  openLoginEmbedded: () => call('login:openEmbedded'),
   refreshLogin: () => call('login:refresh'),
   logout: () => call('login:logout'),
-  openSheetForProbe: (linkUrl) => call('login:openSheet', { linkUrl }),
-  getProbeSummary: () => call('login:getProbe'),
   onLoginStatus: (cb) => {
     const listener = (_event, st) => {
       try {

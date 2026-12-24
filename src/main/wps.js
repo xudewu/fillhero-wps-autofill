@@ -1,295 +1,236 @@
 'use strict';
 
 const { parseLinkId } = require('../shared/core');
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-class WpsError extends Error {
-  constructor(message, { kind = 'api', code = null, httpStatus = null, detail = '' } = {}) {
-    super(message);
-    this.name = 'WpsError';
-    this.kind = kind;
-    this.code = code;
-    this.httpStatus = httpStatus;
-    this.detail = detail;
-  }
-}
-
-function makeError(kind, message, extra = {}) {
-  return new WpsError(message, { kind, ...extra });
-}
-
-/** 默认会话提供者：仅用于纯 Node 单元测试，生产环境由 KdocsSession 注入 */
-const NOOP_SESSION = {
-  isLoggedIn: async () => true,
-  getCookieHeader: async () => '',
-};
-
-/** 网页端接口候选路径；真实账号探针对齐后可覆盖存入配置，无需重新打包 */
-const DEFAULT_ENDPOINTS = {
-  resolve: ['/l/{linkId}'],
-  sheets: ['/api/v3/office/file/{fileId}/sheets', '/api/v3/office/file/{fileId}/workbook/sheets'],
-  range: ['/api/v3/office/file/{fileId}/sheets/{sheetId}/cells'],
-  update: ['/api/v3/office/file/{fileId}/sheets/{sheetId}/cells'],
-};
-
-function describeHttpError(status, body) {
-  if (status === 401 || status === 403) return '登录状态已失效或没有编辑权限，请重新点击「登录金山文档」并确认账号对目标表格有编辑权限。';
-  if (status === 404) return '找不到这个在线表格或工作表，请确认链接正确且账号有访问权限。';
-  if (status === 429) return '操作过于频繁，已触发限流，请稍后再试。';
-  if (status >= 500) return '金山文档服务暂时不可用，请稍后重试。';
-  const msg = body && typeof body === 'object' ? body.error || body.message || body.msg || '' : '';
-  return msg ? String(msg) : `金山文档接口调用失败（HTTP ${status}）`;
-}
-
-/** 从多种可能的响应结构中取业务数据 */
-function pickPayload(json) {
-  if (!json || typeof json !== 'object') return json;
-  if (json.data && typeof json.data === 'object') return pickPayload(json.data);
-  if (json.result && typeof json.result === 'object') return pickPayload(json.result);
-  return json;
-}
-
-function extractArray(obj, keys) {
-  for (const k of keys) {
-    const v = obj && obj[k];
-    if (Array.isArray(v)) return v;
-  }
-  return null;
-}
+const { WpsError, makeError, sleep } = require('./errors');
 
 /**
- * 基于「个人金山文档已登录会话」的表格客户端。
- * 保持与 templateService 完全一致的方法契约：
+ * 基于金山文档官方工具接口（kdocs-cli）的表格客户端。
+ * 保持与 templateService 一致的契约：
  *   resolveLink / getSheets / getRange / batchUpdate / ensureAccessToken / setLink
+ *
+ * 行列坐标约定（与 templateService 对齐）：
+ * - getRange 入参 { rowFrom, rowTo, colFrom, colTo } 为 0-based 闭区间；
+ * - getRange 返回 [{ row, col, rowTo, colTo, text, original }]，row/col 为 0-based 起始坐标；
+ * - batchUpdate 接收上游 snake_case { op_type, row_from, row_to, col_from, col_to, formula }（0-based），
+ *   优先调用官方首选工具 sheet.range_data_batch_update，必要时回退 sheet.update_range_data。
  */
 class WpsClient {
-  constructor({ store, fetchImpl, sessionProvider, endpoints } = {}) {
+  constructor({ store, cliBridge, transport } = {}) {
     this.store = store;
-    this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
-    this.sessionProvider = sessionProvider || NOOP_SESSION;
+    this.cliBridge = cliBridge || null;
+    // 测试可直接注入 transport(tool, params) 模拟官方工具返回
+    this._transport = transport || (cliBridge ? (tool, params, opts) => cliBridge.callTool(tool, params, opts) : null);
+    if (!this._transport) {
+      throw new Error('WpsClient 需要 cliBridge 或 transport');
+    }
     this._currentLink = '';
     this._fileIdCache = new Map();
-    this._endpoints = { ...DEFAULT_ENDPOINTS, ...(endpoints || {}) };
   }
 
   setLink(linkUrl) {
     this._currentLink = String(linkUrl || '').trim();
   }
 
-  setEndpoints(endpoints) {
-    this._endpoints = { ...DEFAULT_ENDPOINTS, ...(endpoints || {}) };
-  }
-
-  get apiBase() {
-    const envBase = process.env.WPS_API_BASE;
-    if (envBase) return envBase.replace(/\/+$/, '');
-    const s = this.store && this.store.getSettingsInternal ? this.store.getSettingsInternal() : {};
-    return (s.apiBase || 'https://www.kdocs.cn').replace(/\/+$/, '');
+  setEndpoints() {
+    /* 官方工具接口固定，无需自定义路径映射；保留空实现兼容旧调用 */
   }
 
   hasCredentials() {
-    return !!this.sessionProvider;
+    return true;
   }
 
-  buildAuthUrl() {
-    return '';
+  async _ensureFileId(fileId) {
+    const fid = String(fileId || '').trim();
+    // 若传入的是链接或分享 ID（未缓存映射），先解析成真实 file_id
+    if (/^https?:\/\//i.test(fid)) {
+      const meta = await this.resolveLink(fid);
+      return meta.fileId;
+    }
+    const linkId = parseLinkId(this._currentLink);
+    if (linkId && (!fid || fid === linkId)) {
+      const meta = await this.resolveLink(this._currentLink);
+      return meta.fileId;
+    }
+    if (!fid) {
+      if (this._currentLink) return (await this.resolveLink(this._currentLink)).fileId;
+      throw makeError('config', '缺少在线表格文件 ID 或分享链接。');
+    }
+    return fid;
   }
 
-  /** 确认已登录；返回 Cookie 请求头供后续网页接口调用 */
   async ensureAccessToken() {
-    let loggedIn = false;
+    if (!this.cliBridge) return 'ok';
+    let st;
     try {
-      loggedIn = await this.sessionProvider.isLoggedIn();
-    } catch (_) {
-      loggedIn = false;
-    }
-    if (!loggedIn) {
-      throw makeError('auth', '还没有登录个人金山文档，请在「WPS 配置」点「登录金山文档」扫码登录一次。');
-    }
-    try {
-      return await this.sessionProvider.getCookieHeader(this.apiBase);
-    } catch (_) {
-      return '';
-    }
-  }
-
-  /** 统一带登录态的请求 */
-  async _request(pathOrUrl, { method = 'GET', headers = {}, body, timeoutMs = 45000, redirect = 'follow' } = {}) {
-    const cookie = await this.ensureAccessToken();
-    const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${this.apiBase}${pathOrUrl}`;
-    const finalHeaders = {
-      Accept: 'application/json, text/plain, */*',
-      'X-Requested-With': 'XMLHttpRequest',
-      ...(cookie ? { Cookie: cookie } : {}),
-      ...headers,
-    };
-    if (body !== undefined && typeof body !== 'string' && !(typeof FormData !== 'undefined' && body instanceof FormData)) {
-      finalHeaders['Content-Type'] = finalHeaders['Content-Type'] || 'application/json';
-      body = JSON.stringify(body);
-    }
-    let res;
-    try {
-      res = await this.fetchImpl(url, {
-        method,
-        headers: finalHeaders,
-        body,
-        redirect,
-        credentials: 'omit',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      st = await this.cliBridge.getAuthStatus({ verify: false });
     } catch (err) {
-      if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-        throw makeError('network', '连接金山文档超时，请检查网络后重试。');
-      }
-      throw makeError('network', '无法连接金山文档，请检查网络后重试。', {
-        detail: String(err && err.message ? err.message : err),
-      });
+      throw makeError('auth', '检查金山文档登录状态失败，请在「WPS 配置」重新登录。', { detail: String(err && err.message) });
     }
-
-    const text = await res.text().catch(() => '');
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_) {
-      json = null;
+    if (!st || !st.loggedIn) {
+      throw makeError('auth', '还没有登录个人金山文档，请在「WPS 配置」点「登录金山文档」完成一次授权。');
     }
-    if (!res.ok) {
-      throw makeError(res.status === 401 || res.status === 403 ? 'auth' : 'api', describeHttpError(res.status, json), {
-        httpStatus: res.status,
-        detail: text.slice(0, 500),
-      });
-    }
-    return { res, text, json, url };
+    return 'ok';
   }
 
-  _templates(kind) {
-    const list = this._endpoints[kind] || DEFAULT_ENDPOINTS[kind] || [];
-    return Array.isArray(list) ? list : [list];
-  }
-
-  _fill(template, vars) {
-    return String(template).replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? encodeURIComponent(String(vars[k])) : ''));
-  }
-
-  /** 依次尝试候选接口，直到返回可解析的业务数据 */
-  async _tryEndpoints(kind, vars, { method = 'GET', body, parse }) {
-    const templates = this._templates(kind);
-    const errors = [];
-    let httpError = null;
-    for (const tpl of templates) {
-      const p = this._fill(tpl, vars);
-      try {
-        const out = await this._request(p, { method, body });
-        const parsed = parse(out);
-        if (parsed !== undefined && parsed !== null) return parsed;
-        errors.push(`${method} ${p}：响应中未找到预期数据`);
-      } catch (err) {
-        errors.push(`${method} ${p}：${err.message}`);
-        if (err.kind === 'auth' || err.kind === 'network') throw err;
-        if (err.httpStatus && err.httpStatus !== 404 && !httpError) httpError = err;
-      }
-    }
-    if (httpError) throw httpError;
-    throw makeError('api', `金山文档接口尚未对齐（${kind}），请点击「采集接口日志」并把日志发给开发者适配。`, {
-      detail: errors.join('\n').slice(0, 1200),
-    });
-  }
-
-  resolveLink(linkUrl) {
-    const linkId = parseLinkId(linkUrl);
+  async resolveLink(linkUrl) {
+    const link = String(linkUrl || '').trim();
+    const linkId = parseLinkId(link);
     if (!linkId) {
       throw makeError('config', '无法从链接中识别分享 ID，请粘贴形如 https://www.kdocs.cn/l/xxxx 的在线表格链接。');
     }
-    this.setLink(linkUrl);
-    // 个人在线表格以分享链接作为定位依据；真实 fileId 由探针对齐后缓存
-    const cached = this._fileIdCache.get(linkId) || linkId;
-    return Promise.resolve({ linkId, fileId: cached, driveId: '' });
-  }
+    this.setLink(link);
+    await this.ensureAccessToken();
+    const cached = this._fileIdCache.get(linkId);
+    if (cached && cached.fileId) return { ...cached, linkId };
 
-  _linkFor(fileId, linkUrl) {
-    if (linkUrl) return linkUrl;
-    if (fileId && /^https?:\/\//i.test(fileId)) return fileId;
-    return this._currentLink || '';
+    let info;
+    try {
+      info = await this._transport('drive.get_share_info', { link_id: linkId });
+    } catch (err) {
+      if (err instanceof WpsError && err.kind === 'notfound') {
+        throw makeError('notfound', '这个分享链接不存在、已取消分享或已被删除，请检查表格链接。', { detail: err.detail });
+      }
+      throw err;
+    }
+    const data = info && info.data && typeof info.data === 'object' ? info.data : info || {};
+    if (data.status && data.status !== 'open') {
+      throw makeError('permission', `该分享链接当前未开启（状态：${data.status}），请在金山文档中开启分享后重试。`);
+    }
+    const fileId = data.file_id || data.fileId || '';
+    if (!fileId) {
+      throw makeError('api', '解析分享链接未返回文件 ID，请确认链接指向金山文档在线表格。');
+    }
+    const meta = { linkId, fileId, driveId: String(data.drive_id || data.driveId || ''), url: data.url || link };
+    this._fileIdCache.set(linkId, meta);
+    return meta;
   }
 
   async getSheets(fileId, linkUrl) {
-    const link = this._linkFor(fileId, linkUrl);
-    const arr = await this._tryEndpoints('sheets', { fileId, link }, {
-      parse: ({ json, text }) => {
-        if (!json && !text) return null;
-        const payload = pickPayload(json);
-        const list = extractArray(payload, ['sheets', 'worksheets', 'sheet_list', 'sheetList', 'items', 'list']);
-        if (!list) return null;
-        return list;
-      },
-    });
-    const sheets = arr.map((s, i) => {
-      const area = s.activeArea || s.active_area || s.range || null;
-      const maxRow = Number(s.maxRow !== undefined ? s.maxRow : s.max_row !== undefined ? s.max_row : s.rowCount !== undefined ? s.rowCount : s.rows) || 0;
-      const maxCol = Number(s.maxCol !== undefined ? s.maxCol : s.max_col !== undefined ? s.max_col : s.colCount !== undefined ? s.colCount : s.cols) || 0;
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const payload = await this._transport('sheet.get_sheets_info', { file_id: realFileId });
+    const list =
+      (payload && payload.detail && payload.detail.sheetsInfo) ||
+      (payload && payload.sheetsInfo) ||
+      (payload && payload.data && payload.data.detail && payload.data.detail.sheetsInfo) ||
+      (payload && payload.data && payload.data.sheetsInfo) ||
+      null;
+    if (!Array.isArray(list)) {
+      throw makeError('api', '读取工作表列表失败，请确认链接指向的是金山文档在线表格（.xlsx 或 .ksheet）。');
+    }
+    const sheets = list.map((s, i) => {
+      const rowTo = Number.isFinite(Number(s.rowTo)) ? Number(s.rowTo) : 0;
+      const colTo = Number.isFinite(Number(s.colTo)) ? Number(s.colTo) : 0;
+      const rowFrom = Number.isFinite(Number(s.rowFrom)) ? Number(s.rowFrom) : 0;
+      const colFrom = Number.isFinite(Number(s.colFrom)) ? Number(s.colFrom) : 0;
       return {
-        sheetId: s.sheetId !== undefined ? s.sheetId : s.sheet_id !== undefined ? s.sheet_id : s.id !== undefined ? s.id : s.index !== undefined ? s.index : i + 1,
-        name: s.name || s.title || s.sheetName || `Sheet${i + 1}`,
-        index: s.index !== undefined ? s.index : i,
-        resourceType: s.resourceType || 'et',
-        hidden: s.hidden === true || s.visible === false,
-        empty: !!(s.empty || (maxRow <= 0 && maxCol <= 0)),
-        maxRow,
-        maxCol,
-        activeArea: area,
+        sheetId: Number(s.sheetId),
+        name: s.sheetName || s.name || `Sheet${i + 1}`,
+        index: Number.isFinite(Number(s.sheetIdx)) ? Number(s.sheetIdx) : i,
+        resourceType: s.sheetType || 'et',
+        hidden: s.isVisible === false || s.hidden === true,
+        empty: s.isEmpty === true,
+        // maxRow/maxCol 传实际数据区末行末列 +1，避免把整张表 104 万行当作数据区
+        maxRow: rowTo + 1,
+        maxCol: colTo + 1,
+        activeArea: { row_from: rowFrom, row_to: rowTo, col_from: colFrom, col_to: colTo },
       };
     });
     if (!sheets.length) {
-      throw makeError('api', '没有读取到工作表，请确认链接指向的是金山文档在线表格，且账号有访问权限。');
+      throw makeError('api', '没有读取到任何工作表，请确认文件是金山文档在线表格且有访问权限。');
     }
     return sheets;
   }
 
   async getRange(fileId, worksheetId, { rowFrom, rowTo, colFrom, colTo }, linkUrl) {
-    const link = this._linkFor(fileId, linkUrl);
-    const arr = await this._tryEndpoints('range', { fileId, sheetId: worksheetId, link }, {
-      method: 'POST',
-      body: { rowFrom, rowTo, colFrom, colTo, sheetId: worksheetId },
-      parse: ({ json, text }) => {
-        if (!json && !text) return null;
-        const payload = pickPayload(json);
-        return extractArray(payload, ['cells', 'values', 'data', 'items', 'list', 'rangeData']);
-      },
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const payload = await this._transport('sheet.get_range_data', {
+      file_id: realFileId,
+      worksheet_id: Number(worksheetId),
+      range: { rowFrom: Number(rowFrom), rowTo: Number(rowTo), colFrom: Number(colFrom), colTo: Number(colTo) },
+      response_mode: 'structured',
     });
+    const arr =
+      (payload && payload.detail && payload.detail.rangeData) ||
+      (payload && payload.rangeData) ||
+      (payload && payload.data && payload.data.detail && payload.data.detail.rangeData) ||
+      (payload && payload.data && payload.data.rangeData) ||
+      [];
+    if (!Array.isArray(arr)) return [];
     return arr.map((c) => {
-      if (Array.isArray(c)) return { row: rowFrom, col: colFrom + c.length, text: String(c[0] ?? ''), original: String(c[0] ?? '') };
-      const row = Number(c.row !== undefined ? c.row : c.row_from !== undefined ? c.row_from : c.r);
-      const col = Number(c.col !== undefined ? c.col : c.col_from !== undefined ? c.col_from : c.c);
-      const text = c.text !== undefined && c.text !== null ? String(c.text) : '';
-      const original = c.original !== undefined && c.original !== null ? String(c.original) : text;
+      const r = Number(c.rowFrom !== undefined ? c.rowFrom : c.row !== undefined ? c.row : rowFrom);
+      const col = Number(c.colFrom !== undefined ? c.colFrom : c.col !== undefined ? c.col : colFrom);
+      const cellText = c.cellText !== undefined && c.cellText !== null ? String(c.cellText) : '';
+      const orig =
+        c.originalCellValue !== undefined && c.originalCellValue !== null && c.originalCellValue !== ''
+          ? String(c.originalCellValue)
+          : cellText;
       return {
-        row: Number.isFinite(row) ? row : rowFrom,
-        col: Number.isFinite(col) ? col : colFrom,
-        rowTo: Number(c.rowTo !== undefined ? c.rowTo : c.row_to !== undefined ? c.row_to : row),
-        colTo: Number(c.colTo !== undefined ? c.colTo : c.col_to !== undefined ? c.col_to : col),
-        text,
-        original,
+        row: Number.isFinite(r) ? r : Number(rowFrom),
+        col: Number.isFinite(col) ? col : Number(colFrom),
+        rowTo: Number(c.rowTo !== undefined ? c.rowTo : r),
+        colTo: Number(c.colTo !== undefined ? c.colTo : col),
+        text: cellText !== '' ? cellText : orig,
+        original: orig,
       };
     });
   }
 
   async batchUpdate(fileId, worksheetId, rangeData, linkUrl) {
-    const link = this._linkFor(fileId, linkUrl);
-    const cells = (rangeData || []).map((it) => ({
-      row: it.row_from,
-      col: it.col_from,
-      value: it.formula,
-    }));
-    return this._tryEndpoints('update', { fileId, sheetId: worksheetId, link }, {
-      method: 'POST',
-      body: { sheetId: worksheetId, cells, rangeData },
-      parse: ({ json, text }) => {
-        if (json === null && !text) return null;
-        if (json && json.error) throw makeError('api', String(json.error.msg || json.error.message || json.error));
-        return { ok: true, written: cells.length };
-      },
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const wsId = Number(worksheetId);
+    const list = Array.isArray(rangeData) ? rangeData : [];
+    if (!list.length) return { ok: true, written: 0 };
+
+    const snakeOps = list.map((it) => {
+      const rowFrom = Number(it.row_from !== undefined ? it.row_from : it.rowFrom !== undefined ? it.rowFrom : it.row);
+      const rowTo = Number(it.row_to !== undefined ? it.row_to : it.rowTo !== undefined ? it.rowTo : rowFrom);
+      const colFrom = Number(it.col_from !== undefined ? it.col_from : it.colFrom !== undefined ? it.colFrom : it.col);
+      const colTo = Number(it.col_to !== undefined ? it.col_to : it.colTo !== undefined ? it.colTo : colFrom);
+      return {
+        op_type: 'cell_operation_type_formula',
+        row_from: rowFrom,
+        row_to: rowTo,
+        col_from: colFrom,
+        col_to: colTo,
+        formula: it.formula !== undefined && it.formula !== null ? String(it.formula) : '',
+      };
     });
+
+    try {
+      await this._transport('sheet.range_data_batch_update', {
+        file_id: realFileId,
+        worksheet_id: wsId,
+        range_data: snakeOps,
+      });
+      return { ok: true, written: snakeOps.length };
+    } catch (err) {
+      // 鉴权/权限/额度/限流类错误绝不换接口盲目重试
+      if (err && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate')) throw err;
+      const camelOps = snakeOps.map((o) => ({
+        opType: 'formula',
+        rowFrom: o.row_from,
+        rowTo: o.row_to,
+        colFrom: o.col_from,
+        colTo: o.col_to,
+        formula: o.formula,
+      }));
+      try {
+        await this._transport('sheet.update_range_data', {
+          file_id: realFileId,
+          worksheet_id: wsId,
+          rangeData: camelOps,
+        });
+        return { ok: true, written: camelOps.length };
+      } catch (fallbackErr) {
+        throw fallbackErr || err;
+      }
+    }
   }
 }
 
@@ -299,5 +240,4 @@ module.exports = {
   WpsError,
   makeError,
   sleep,
-  DEFAULT_ENDPOINTS,
 };

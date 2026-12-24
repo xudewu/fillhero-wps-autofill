@@ -80,10 +80,14 @@ class Store {
         const raw = fs.readFileSync(this.file, 'utf8');
         const parsed = JSON.parse(raw);
         const def = this.defaults();
-        const settings = { ...def.settings, ...(parsed.settings || {}) };
-        // 迁移：移除旧 AirScript 配置字段
-        delete settings.webhookUrl;
-        delete settings.scriptTokenEnc;
+        const rawS = parsed.settings || {};
+        // 白名单合并：只保留有效设置，清理旧版企业版字段（appId/appSecretEnc/redirectUri/scopes）、
+        // AirScript 字段（webhookUrl/scriptTokenEnc）及残留的 openapi.wps.cn 接口地址。
+        const settings = {
+          apiBase: DEFAULT_SETTINGS.apiBase,
+          autoCheckUpdates: rawS.autoCheckUpdates !== false,
+          endpoints: null,
+        };
         this.data = {
           ...def,
           ...parsed,
@@ -92,6 +96,8 @@ class Store {
           schemes: Array.isArray(parsed.schemes) ? parsed.schemes : def.schemes,
           history: Array.isArray(parsed.history) ? parsed.history : [],
         };
+        const keysChanged = Object.keys(rawS).some((k) => !Object.prototype.hasOwnProperty.call(settings, k)) || rawS.apiBase !== DEFAULT_SETTINGS.apiBase;
+        if (keysChanged) this.save();
         return;
       }
     } catch (err) {
@@ -138,9 +144,9 @@ class Store {
 
   updateSettings(patch = {}) {
     const s = this.data.settings;
-    if (typeof patch.apiBase === 'string') s.apiBase = (patch.apiBase.trim() || DEFAULT_SETTINGS.apiBase).replace(/\/+$/, '');
     if (typeof patch.autoCheckUpdates === 'boolean') s.autoCheckUpdates = patch.autoCheckUpdates;
-    if (patch.endpoints !== undefined) s.endpoints = patch.endpoints || null;
+    s.apiBase = DEFAULT_SETTINGS.apiBase;
+    s.endpoints = null;
     this.save();
     return this.getSettingsPublic();
   }

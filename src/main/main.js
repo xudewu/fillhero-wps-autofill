@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { Store, createCipher } = require('./store');
 const { WpsClient, makeError } = require('./wps');
-const { KdocsSession } = require('./session');
+const { KdocsCliBridge } = require('./kdocsCli');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
 const { autoUpdater } = require('electron-updater');
@@ -15,7 +15,9 @@ const isDev = !app.isPackaged;
 
 let mainWindow = null;
 let store = null;
-let kdocsSession = null;
+let kdocsBridge = null;
+let authWindow = null;
+let authState = { loggedIn: false, loggingIn: false, authUrl: '', lastError: '' };
 let wps = null;
 let fillService = null;
 let updater = null;
@@ -60,19 +62,70 @@ function handle(channel, fn) {
   });
 }
 
+function authStatePublic() {
+  return {
+    loggedIn: !!authState.loggedIn,
+    loggingIn: !!authState.loggingIn,
+    lastError: authState.lastError || '',
+    hasAuthUrl: !!authState.authUrl,
+  };
+}
+
+function broadcastAuthState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auth:status', authStatePublic());
+  }
+}
+
+function openAuthWindow(url) {
+  if (authWindow && !authWindow.isDestroyed()) {
+    authWindow.loadURL(url).catch(() => {});
+    authWindow.focus();
+    return;
+  }
+  authWindow = new BrowserWindow({
+    parent: mainWindow || undefined,
+    width: 1060,
+    height: 800,
+    title: '金山文档授权 · 个人账号登录',
+    autoHideMenuBar: true,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      partition: 'persist:fillhero-kdocs-auth',
+    },
+  });
+  authWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//i.test(target)) return { action: 'allow' };
+    return { action: 'deny' };
+  });
+  authWindow.webContents.on('will-navigate', (event, target) => {
+    if (!/^https?:\/\//i.test(target)) event.preventDefault();
+  });
+  authWindow.on('closed', () => {
+    authWindow = null;
+  });
+  authWindow.loadURL(url).catch((err) => logError('auth-window', err));
+}
+
+function closeAuthWindow() {
+  if (authWindow && !authWindow.isDestroyed()) authWindow.close();
+  authWindow = null;
+}
+
 function getPublicState() {
   const publicState = store.getPublicState();
-  const sessionState = kdocsSession ? kdocsSession.getState() : { loggedIn: false, probeCount: 0 };
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   return {
     ...publicState,
     auth: {
       ...publicState.auth,
-      loggedIn: !!sessionState.loggedIn,
-      authorized: !!sessionState.loggedIn,
-      configured: !!sessionState.loggedIn,
-      probeCount: sessionState.probeCount,
+      ...authStatePublic(),
+      authorized: authState.loggedIn,
+      configured: authState.loggedIn,
     },
     update: updater ? updater.getState() : null,
     app: {
@@ -91,74 +144,62 @@ function registerIpc() {
 
   handle('settings:save', async (payload) => {
     const patch = {};
-    if (typeof payload.apiBase === 'string') {
-      const apiBase = payload.apiBase.trim();
-      let u;
-      try {
-        u = new URL(apiBase || 'https://www.kdocs.cn');
-      } catch (_) {
-        throw makeError('config', '接口地址格式不正确，默认应填写 https://www.kdocs.cn');
-      }
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') {
-        throw makeError('config', '接口地址必须以 https:// 开头。');
-      }
-      patch.apiBase = apiBase || 'https://www.kdocs.cn';
-    }
     if (typeof payload.autoCheckUpdates === 'boolean') patch.autoCheckUpdates = payload.autoCheckUpdates;
-    if (payload.endpoints !== undefined) {
-      if (payload.endpoints && typeof payload.endpoints !== 'object') {
-        throw makeError('config', '接口映射格式不正确。');
-      }
-      patch.endpoints = payload.endpoints;
-    }
     store.updateSettings(patch);
-    if (wps && typeof wps.setEndpoints === 'function') {
-      wps.setEndpoints(store.getSettingsInternal().endpoints);
-    }
     return getPublicState();
   });
 
-  /* ---------------- 内嵌登录与会话 ---------------- */
+  /* ---------------- 个人金山文档官方授权登录 ---------------- */
 
   handle('login:getState', async () => ({
-    ...(kdocsSession ? kdocsSession.getState() : { loggedIn: false }),
+    ...authStatePublic(),
     state: getPublicState(),
   }));
 
   handle('login:start', async () => {
-    if (!kdocsSession) throw makeError('auth', '登录模块尚未就绪，请稍后重试。');
-    kdocsSession.startLogin();
-    return kdocsSession.getState();
+    if (!kdocsBridge) throw makeError('auth', '登录模块尚未就绪，请稍后重试。');
+    await kdocsBridge.startLogin({ timeoutMs: 300000 });
+    authState = { ...authState, ...kdocsBridge.getAuthState(), loggingIn: true, lastError: '' };
+    broadcastAuthState();
+    return { ...authStatePublic(), state: getPublicState() };
+  });
+
+  handle('login:cancel', async () => {
+    if (kdocsBridge) kdocsBridge.cancelLogin();
+    authState.loggingIn = false;
+    broadcastAuthState();
+    return { ...authStatePublic(), state: getPublicState() };
+  });
+
+  handle('login:openExternal', async () => {
+    if (!authState.authUrl) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
+    await shell.openExternal(authState.authUrl);
+    return true;
+  });
+
+  handle('login:openEmbedded', async () => {
+    if (!authState.authUrl) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
+    openAuthWindow(authState.authUrl);
+    return true;
   });
 
   handle('login:refresh', async () => {
-    if (!kdocsSession) return { loggedIn: false };
-    const loggedIn = await kdocsSession.isLoggedIn();
-    store.setLoginState(loggedIn);
-    return { ...kdocsSession.getState(), state: getPublicState() };
+    if (!kdocsBridge) return { loggedIn: false, state: getPublicState() };
+    const st = await kdocsBridge.getAuthStatus({ verify: true, force: true });
+    authState.loggedIn = st.loggedIn;
+    store.setLoginState(st.loggedIn);
+    if (!kdocsBridge.getAuthState().loggingIn) authState.loggingIn = false;
+    broadcastAuthState();
+    return { ...authStatePublic(), state: getPublicState() };
   });
 
   handle('login:logout', async () => {
-    if (!kdocsSession) return getPublicState();
-    await kdocsSession.logout();
+    if (kdocsBridge) await kdocsBridge.logout();
+    closeAuthWindow();
+    authState = { loggedIn: false, loggingIn: false, authUrl: '', lastError: '' };
     store.setLoginState(false);
+    broadcastAuthState();
     return getPublicState();
-  });
-
-  handle('login:openSheet', async (payload) => {
-    if (!kdocsSession) throw makeError('auth', '登录模块尚未就绪。');
-    const linkUrl = String(payload.linkUrl || '').trim();
-    if (!linkUrl) throw makeError('config', '请先填写一个在线表格链接。');
-    kdocsSession.openSheetForProbe(linkUrl);
-    return kdocsSession.getState();
-  });
-
-  handle('login:getProbe', async () => {
-    if (!kdocsSession) return { total: 0, endpoints: [] };
-    for (const w of Array.from(kdocsSession.windows)) {
-      await kdocsSession.drainProbe(w).catch(() => {});
-    }
-    return kdocsSession.getProbeSummary();
   });
 
   handle('auth:test', async () => {
@@ -413,21 +454,34 @@ function bootstrap() {
   fs.mkdirSync(userDataDir, { recursive: true });
   const cipher = createCipher(safeStorage);
   store = new Store({ dir: userDataDir, cipher });
-  kdocsSession = new KdocsSession({
-    userDataDir,
-    onStateChange: (st) => {
-      try {
-        store.setLoginState(!!st.loggedIn);
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('auth:status', st);
-      } catch (_) {
-        /* ignore */
-      }
-    },
+  kdocsBridge = new KdocsCliBridge({ userDataDir });
+  kdocsBridge.setAuthListener((st) => {
+    authState.loggingIn = !!st.loggingIn;
+    if (st.authUrl !== undefined) authState.authUrl = st.authUrl || '';
+    authState.lastError = st.lastError || '';
+    if (st.loggedIn === true) {
+      authState.loggedIn = true;
+      store.setLoginState(true);
+      closeAuthWindow();
+    } else if (st.loggedOut) {
+      authState.loggedIn = false;
+      store.setLoginState(false);
+    } else if (!st.loggingIn) {
+      // 登录流程结束（取消/超时/关闭），以密钥链真实状态为准
+      kdocsBridge
+        .getAuthStatus({ force: true })
+        .then((real) => {
+          authState.loggedIn = real.loggedIn;
+          store.setLoginState(real.loggedIn);
+          broadcastAuthState();
+        })
+        .catch(() => {});
+    }
+    broadcastAuthState();
   });
   wps = new WpsClient({
     store,
-    sessionProvider: kdocsSession,
-    endpoints: store.getSettingsInternal().endpoints,
+    cliBridge: kdocsBridge,
   });
   fillService = new FillService({ wps, store });
   updater = new UpdateManager({
@@ -442,6 +496,19 @@ function bootstrap() {
   registerIpc();
   createWindow();
   updater.init();
+  // 启动时后台读取一次官方密钥链中的登录状态
+  kdocsBridge
+    .getAuthStatus({ verify: false, force: true })
+    .then((st) => {
+      authState.loggedIn = st.loggedIn;
+      store.setLoginState(st.loggedIn);
+      broadcastAuthState();
+    })
+    .catch((err) => logError('auth-init', err));
+
+  app.on('before-quit', () => {
+    if (kdocsBridge) kdocsBridge.cancelLogin();
+  });
 }
 
 const isScreenshotPass = !!process.env.FILLHERO_SHOT_DIR;

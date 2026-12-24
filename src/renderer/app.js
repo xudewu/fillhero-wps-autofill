@@ -136,7 +136,7 @@ const state = {
   view: 'dashboard',
   app: { version: '1.0.0', today: '' },
   settings: { apiBase: 'https://www.kdocs.cn', autoCheckUpdates: true, hasCustomEndpoints: false },
-  auth: { authorized: false, loggedIn: false, probeCount: 0 },
+  auth: { authorized: false, loggedIn: false, loggingIn: false, lastError: '', hasAuthUrl: false },
   schemes: [],
   history: [],
   update: null,
@@ -222,9 +222,7 @@ async function refreshServerState() {
 }
 
 function syncSettingsDraft() {
-  state.settingsDraft = {
-    apiBase: state.settings.apiBase || 'https://www.kdocs.cn',
-  };
+  state.settingsDraft = {};
   state.settingsDirty = false;
 }
 
@@ -293,7 +291,7 @@ function renderSidebar() {
     sub.textContent = '开箱即用，可直接读写表格';
   } else {
     title.textContent = '尚未登录金山文档';
-    sub.textContent = '点「登录金山文档」扫码一次';
+    sub.textContent = '点「登录金山文档」授权一次';
   }
   const upd = state.update;
   document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.3.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
@@ -304,7 +302,7 @@ const VIEW_META = {
   schemes: { title: '填表方案', sub: '一个方案对应一张在线表格：设置要填的行，之后就能反复生成模板、导入回填。' },
   workbench: { title: '模板与回填', sub: '生成模板 → 填写数据 → 导入预览 → 一键写入，日期会自动对应到在线表格的列。' },
   history: { title: '执行记录', sub: '查看模板生成、数据回填和授权操作的历史记录。' },
-  settings: { title: 'WPS 配置', sub: '扫码登录个人金山文档一次即可开箱即用，无需脚本、代码或令牌，会话只保存在本机。' },
+  settings: { title: 'WPS 配置', sub: '官方授权登录个人金山文档一次即可开箱即用，无需脚本、代码或令牌，凭据存于系统凭据管理器。' },
   help: { title: '使用帮助', sub: '几分钟了解完整流程、模板规则和常见问题。' },
 };
 
@@ -475,8 +473,8 @@ function renderDashboard() {
        </div>`;
 
   const tipHtml = ready
-    ? `<div class="mini-tip"><strong>个人金山文档已登录。</strong>会话已保存在本机，打开软件即可直接读写你的在线表格，无需再配置脚本或令牌。</div>`
-    : `<div class="mini-tip"><strong>还差一步：登录个人金山文档。</strong>生成模板不需要登录；导入预览和写入在线表格前，扫码登录一次即可长期使用。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去登录 →</button></div>`;
+    ? `<div class="mini-tip"><strong>个人金山文档已登录。</strong>授权凭据已保存在 Windows 凭据管理器，打开软件即可直接读写你的在线表格，无需再配置脚本或令牌。</div>`
+    : `<div class="mini-tip"><strong>还差一步：登录个人金山文档。</strong>生成模板不需要登录；导入预览和写入在线表格前，授权登录一次即可长期使用。<br><button class="btn btn-link" style="padding-left:0" data-action="goto" data-view="settings">去登录 →</button></div>`;
 
   const lastWriteText = lastWrite ? fmtRelative(lastWrite.time) : '—';
   const lastWriteHint = lastWrite ? `${lastWrite.schemeName || ''} · ${lastWrite.summary || ''}` : '完成第一次回填后会显示在这里';
@@ -520,7 +518,7 @@ function renderDashboard() {
         <div class="flex-1">
           <div class="stat-label">文档登录</div>
           <div class="stat-value" style="font-size:19px">${ready ? '已登录' : '未登录'}</div>
-          <div class="stat-hint">${ready ? '会话已保存，开箱即用' : '扫码登录一次即可'}</div>
+          <div class="stat-hint">${ready ? '凭据已保存，开箱即用' : '授权登录一次即可'}</div>
         </div>
       </div>
       <div class="stat-card">
@@ -812,7 +810,7 @@ function renderWorkbench() {
   const dropContent = !ready
     ? `<div class="dz-icon">${icon('lock')}</div>
        <div class="dz-title">先登录金山文档，再导入模板</div>
-       <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」扫码登录一次。</div>`
+       <div class="dz-sub">导入时需要读取在线表头来核对日期列。点击这里去「WPS 配置」授权登录一次。</div>`
     : wb.previewLoading
       ? `<div class="dz-icon"><span class="spinner lg"></span></div><div class="dz-title">正在读取在线表头并生成预览…</div><div class="dz-sub">正在核对日期对应的列和当前单元格内容</div>`
       : wb.preview
@@ -831,7 +829,7 @@ function renderWorkbench() {
       </div>
     </div>
 
-    ${!ready ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有登录个人金山文档：生成模板不受影响；导入预览和写入在线表格前，需要先扫码登录一次。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去登录</button></div>` : ''}
+    ${!ready ? `<div class="banner warn mt-14">${icon('alert')}<div>还没有登录个人金山文档：生成模板不受影响；导入预览和写入在线表格前，需要先授权登录一次。</div><button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去登录</button></div>` : ''}
     ${ready && !dates ? `<div class="banner warn mt-14">${icon('alert')}<div>这个方案还没有识别到在线日期列。生成模板可以继续，但导入时可能无法匹配日期，建议先到「填表方案」点击「刷新工作表结构」。</div><button class="btn btn-ghost btn-sm" data-action="goto-scheme" data-id="${esc(scheme.id)}">去检查方案</button></div>` : ''}
     ${!dates && !scheme.loadedAt ? `<div class="banner info mt-14">${icon('info')}<div>这个方案还没有解析过在线表格结构。如果已配置好表头与行，也可以直接生成模板；否则请先到「填表方案」解析链接。</div></div>` : ''}
 
@@ -1052,57 +1050,45 @@ function renderHistory() {
  * ============================================================ */
 
 function renderSettings() {
-  const s = state.settings;
-  const d = state.settingsDraft;
   const tr = state.testResult;
-  const pi = state.probeInfo;
   const ready = isConnected();
+  const loggingIn = !!(state.auth && state.auth.loggingIn);
+  const lastError = (state.auth && state.auth.lastError) || '';
 
   return `
   <div class="page">
     <div class="settings-grid">
       <div class="settings-card card">
-        <h3>${icon('key')}登录个人金山文档（开箱即用）</h3>
-        <p class="desc">不用企业 WPS，也不用新建脚本、复制代码或生成令牌。点下面的按钮，在内置窗口里用个人账号扫码登录一次即可；登录状态保存在本机，以后打开软件就能直接填表。</p>
+        <h3>${icon('key')}登录个人金山文档（官方授权）</h3>
+        <p class="desc">使用金山文档官方接口与个人账号 OAuth 授权。不用企业 WPS，不用建脚本、复制代码或手动生成令牌；授权凭据由官方组件保存在 Windows 凭据管理器中，一般有效期约一年。</p>
         <div class="auth-status-box ${ready ? '' : 'off'}">
-          <div class="auth-ring">${icon(ready ? 'shield' : 'lock')}</div>
+          <div class="auth-ring">${icon(ready ? 'shield' : loggingIn ? 'refresh' : 'lock')}</div>
           <div class="auth-status-text">
-            <h4>${ready ? '已登录个人金山文档' : '尚未登录'}</h4>
+            <h4>${ready ? '已登录个人金山文档' : loggingIn ? '正在等待授权确认…' : '尚未登录'}</h4>
             <p>${ready
-              ? '会话已保存在本机，解析表格、生成模板、导入回填都不需要再登录或配置。'
-              : '点「登录金山文档」，在打开的窗口里扫码或输入账号密码；看到自己的文档列表后会自动回到软件。'}</p>
+              ? '凭据已保存在 Windows 凭据管理器，解析表格、生成模板、导入回填都可以直接使用。'
+              : loggingIn
+                ? '已生成授权页。若浏览器没有自动弹出，可点下方「在浏览器打开授权页」或用软件内置窗口完成确认。'
+                : '点「登录金山文档」会自动打开授权页；浏览器已登录个人 WPS 账号时通常几秒即可自动完成。'}</p>
           </div>
         </div>
-        <div class="auth-actions">
-          ${ready
-            ? `<button class="btn btn-primary" data-action="refresh-login">${icon('refresh')}刷新登录状态</button>
-               <button class="btn btn-ghost" data-action="test-connection" ${state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
-               <button class="btn btn-danger-soft" data-action="logout">退出登录</button>`
-            : `<button class="btn btn-primary btn-lg" data-action="start-login">${icon('user')}登录金山文档</button>`}
-        </div>
+        ${loggingIn
+          ? `<div class="banner info mt-14">${icon('info')}<div><span class="spinner" style="display:inline-block;width:12px;height:12px;border-width:2px;margin-right:6px;vertical-align:-2px"></span>正在等待你在授权页确认登录…完成后这里会自动变成「已登录」。</div></div>
+             <div class="auth-actions mt-14">
+               <button class="btn btn-primary" data-action="open-login-external">${icon('external')}在浏览器打开授权页</button>
+               <button class="btn btn-ghost" data-action="open-login-embedded">${icon('lock')}用内置窗口打开</button>
+               <button class="btn btn-danger-soft" data-action="cancel-login">取消登录</button>
+             </div>`
+          : `<div class="auth-actions">
+              ${ready
+                ? `<button class="btn btn-primary" data-action="refresh-login">${icon('refresh')}刷新登录状态</button>
+                   <button class="btn btn-ghost" data-action="test-connection" ${state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
+                   <button class="btn btn-danger-soft" data-action="logout">退出登录</button>`
+                : `<button class="btn btn-primary btn-lg" data-action="start-login">${icon('user')}登录金山文档</button>`}
+            </div>`}
+        ${lastError && !ready ? `<div class="banner warn mt-14">${icon('alert')}<div>${esc(lastError)}</div></div>` : ''}
         ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
-
-        <details class="advanced-box mt-20">
-          <summary>首次接入 / 接口自检（一般无需操作）</summary>
-          <div class="advanced-body">
-            <p class="desc">正常情况下登录后即可直接使用。若首次解析表格时提示「接口尚未对齐」，点下面的按钮打开你的一张目标在线表格，等页面完整显示后关闭窗口，再点「采集接口日志」把结果发给开发者即可完成适配。</p>
-            <div class="row gap-8 wrap">
-              <button class="btn btn-soft btn-sm" data-action="open-sheet-probe">${icon('external')}打开目标表格并采集</button>
-              <button class="btn btn-ghost btn-sm" data-action="get-probe">${icon('file')}采集接口日志</button>
-              ${pi ? `<button class="btn btn-ghost btn-sm" data-action="copy-probe">${icon('copy')}复制日志摘要</button>` : ''}
-            </div>
-            ${pi ? `<div class="banner info mt-12">${icon('info')}<div>已采集 <b>${pi.total}</b> 条请求、<b>${pi.endpoints.length}</b> 个接口。日志文件：<span class="mono">${esc(pi.file)}</span>${pi.endpoints.length ? `<div class="mt-8" style="max-height:150px;overflow:auto">${pi.endpoints.slice(0, 12).map((e) => `<div class="mono" style="font-size:11px">${esc(e.method)} ${esc(e.pathname)}</div>`).join('')}</div>` : ''}</div></div>` : ''}
-            <div class="field mt-14">
-              <label>接口主机地址（高级）</label>
-              <input type="text" class="input mono" data-bind="settingsDraft.apiBase" value="${esc(d.apiBase)}" placeholder="https://www.kdocs.cn" spellcheck="false">
-              <div class="help">默认 https://www.kdocs.cn，通常不需要修改。</div>
-            </div>
-            <div class="row between mt-12">
-              <span class="muted" style="font-size:11.5px">已保存的登录会话仅存于本机浏览器配置目录，不会上传第三方。</span>
-              <button class="btn btn-ghost btn-sm" data-action="save-settings" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? `<span class="spinner"></span>保存中…` : `${icon('save')}保存`}</button>
-            </div>
-          </div>
-        </details>
+        <div class="mini-tip mt-14"><strong>说明：</strong>仅支持 WPS 个人账号。若你的浏览器当前登录的是企业账号，授权可能受限，请先在浏览器切换为个人金山文档账号后再点登录。</div>
       </div>
 
       <div>
@@ -1113,9 +1099,9 @@ function renderSettings() {
         </div>
 
         <div class="settings-card card" style="margin-top:18px">
-          <h3>${icon('book')}开箱即用两步走</h3>
+          <h3>${icon('book')}开箱即用三步走</h3>
           <div class="guide-steps">
-            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">点左侧 <b>「登录金山文档」</b>，用你的个人账号扫码登录一次。会话保存在本机，以后不用再登录，也<b>不用复制任何代码或令牌</b>。</div></div>
+            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">点左侧 <b>「登录金山文档」</b>，完成一次官方授权登录。授权凭据保存在 Windows 凭据管理器（通常有效期约一年），<b>不用复制任何代码或令牌</b>。</div></div>
             <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">到「填表方案」粘贴任意个人金山文档分享链接（形如 <span class="code-chip">https://www.kdocs.cn/l/xxxx</span>），点「解析并读取」识别日期表头和指标行，勾选要填的行并保存。不同链接可保存成多个方案。</div></div>
             <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">之后每天只需在「模板与回填」生成模板 → 填数值 → 导入预览 → 确认写入。软件会自动按日期对应列、逐格回读校验。</div></div>
           </div>
@@ -1138,7 +1124,7 @@ function renderHelp() {
           <h3>四步完成自动填表</h3>
           <p>第一次使用按这个顺序操作，之后每天只需要第 3、4 步。</p>
           <div class="help-list">
-            <div class="help-item"><div class="n">1</div><div><h4>登录个人金山文档</h4><p>一次性的准备：在「WPS 配置」点「登录金山文档」，在内置窗口扫码登录一次个人账号即可。会话保存在本机，之后不用再登录，也不用复制代码、建脚本或生成令牌；无需企业 WPS。</p></div></div>
+            <div class="help-item"><div class="n">1</div><div><h4>登录个人金山文档</h4><p>一次性的准备：在「WPS 配置」点「登录金山文档」，通过官方授权页登录个人账号一次即可（可自动调起浏览器确认，也可用内置窗口）。授权凭据存在系统凭据管理器，之后无需重复登录，也不用复制代码、建脚本或生成令牌；无需企业 WPS。</p></div></div>
             <div class="help-item"><div class="n">2</div><div><h4>设置填表方案</h4><p>在「填表方案」粘贴在线表格链接并点击「解析并读取」。软件会识别日期表头（如 12月22日）和指标行（如 官旗消耗），勾选你要填的行并保存。不同链接、不同表格可以保存成多个方案。</p></div></div>
             <div class="help-item"><div class="n">3</div><div><h4>生成模板并填写</h4><p>在「模板与回填」选择日期（支持一次生成多天），点击「生成 Excel 模板」。打开生成的 .xlsx，只需在「数值」列填数；日期已预填，改动日期就能把数据填到别的日期列。</p></div></div>
             <div class="help-item"><div class="n">4</div><div><h4>导入预览并写入</h4><p>回到「模板与回填」上传填好的模板。软件读取在线表头，把每个日期映射到对应列并列出预览；确认无误后点击「确认写入」，写入后会自动逐格回读校验。</p></div></div>
@@ -1174,12 +1160,12 @@ function renderHelp() {
         <div class="help-card card">
           <h3>常见问题</h3>
           <div class="faq-item"><h4>需要企业 WPS 或开放平台应用吗？</h4><p>都不需要。软件用的是你自己的个人金山文档账号，在内置窗口登录一次即可，不用营业执照、AppID、AppSecret，也不用复制代码或生成令牌。</p></div>
-          <div class="faq-item"><h4>提示「还没有登录」或 401 / 403 怎么办？</h4><p>登录状态可能已过期。到「WPS 配置」点「退出登录」后再点「登录金山文档」重新扫码登录，然后点「刷新登录状态」或「测试连接」即可。</p></div>
+          <div class="faq-item"><h4>提示「还没有登录」或 401 / 403 怎么办？</h4><p>登录状态可能已过期。到「WPS 配置」点「退出登录」后再点「登录金山文档」重新授权，然后点「刷新登录状态」或「测试连接」即可。</p></div>
           <div class="faq-item"><h4>提示「没有权限」或写入失败？</h4><p>请确认登录的金山文档账号对目标在线表格有编辑权限；目标表格需为金山文档在线表格（不是本地文件或仅能查看的分享链接）。</p></div>
           <div class="faq-item"><h4>提示「接口尚未对齐」怎么办？</h4><p>金山文档网页端接口会随版本调整。到「WPS 配置 → 首次接入 / 接口自检」点「打开目标表格并采集」，等页面完整显示后关闭，再点「采集接口日志」把日志发给开发者适配即可，你不需要懂技术细节。</p></div>
           <div class="faq-item"><h4>为什么导入后提示缺少日期列？</h4><p>说明模板里的日期在在线表头里找不到。请检查在线表头是否是「12月23日」「2026-12-23」「12/23」这类可识别格式，或者在线表格是否还没有添加该日期列。</p></div>
           <div class="faq-item"><h4>写入后显示「回读不一致」？</h4><p>可能是数值格式差异（如百分比、四舍五入）或在线表格有公式/格式影响显示。结果页会列出具体单元格、期望值和回读值，按提示检查即可；有问题的数据可以修正后重新导入。</p></div>
-          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案、执行记录和登录会话都保存在本机用户目录。软件只以你自己的登录态读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
+          <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案与执行记录保存在本机用户目录；登录凭据由金山文档官方工具保存在 Windows 凭据管理器。软件只通过官方接口读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
           <div class="faq-item"><h4>软件怎么检查和安装更新？</h4><p>安装版启动后会自动到 GitHub Releases 检查新版本，发现后在后台下载；下载完成右上角会出现「重启更新」按钮，点击后软件退出、自动安装并重新打开，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动点「检查更新」，或关闭自动检查。</p></div>
         </div>
 
@@ -1581,29 +1567,12 @@ async function doWrite() {
  * ============================================================ */
 
 function settingsDraftDirty() {
-  return String(state.settingsDraft.apiBase || '').trim().replace(/\/+$/, '') !== String(state.settings.apiBase || '').replace(/\/+$/, '');
+  return false;
 }
 
 async function saveSettingsFlow(silent = false) {
-  if (state.settingsSaving) return false;
-  state.settingsSaving = true;
-  if (!silent) renderView();
-  try {
-    const s = await window.api.saveSettings({ apiBase: String(state.settingsDraft.apiBase || '').trim() });
-    applyServerState(s);
-    syncSettingsDraft();
-    state.settingsSaving = false;
-    if (!silent) {
-      renderAll();
-      toast('设置已保存。', 'success');
-    }
-    return true;
-  } catch (err) {
-    state.settingsSaving = false;
-    if (!silent) renderView();
-    toast(err.message || '保存设置失败', 'error');
-    return false;
-  }
+  if (silent) return true;
+  return true;
 }
 
 /* ============================================================
@@ -2175,10 +2144,42 @@ const ACTIONS = {
 
   async 'start-login'() {
     try {
-      await window.api.startLogin();
-      toast('已打开登录窗口，请在窗口中扫码或输入账号登录个人金山文档；登录成功后窗口会自动关闭。', 'info', '登录中');
+      state.testResult = null;
+      const res = await window.api.startLogin();
+      if (res && res.state) applyServerState(res.state);
+      renderAll();
+      toast('正在等待授权确认：若浏览器未自动弹出授权页，可点「在浏览器打开授权页」按钮。', 'info', '登录中');
     } catch (err) {
-      toast(err.message || '打开登录窗口失败', 'error');
+      toast(err.message || '启动登录失败', 'error');
+    }
+  },
+
+  async 'cancel-login'() {
+    try {
+      const res = await window.api.cancelLogin();
+      if (res && res.state) applyServerState(res.state);
+      renderAll();
+      toast('已取消本次登录等待。', 'info');
+    } catch (err) {
+      toast(err.message || '取消失败', 'error');
+    }
+  },
+
+  async 'open-login-external'() {
+    try {
+      await window.api.openLoginExternal();
+      toast('已在系统浏览器中打开授权页。', 'info');
+    } catch (err) {
+      toast(err.message || '打开浏览器失败', 'error');
+    }
+  },
+
+  async 'open-login-embedded'() {
+    try {
+      await window.api.openLoginEmbedded();
+      toast('已在内置窗口打开授权页，请在里面登录个人金山文档并确认授权。', 'info');
+    } catch (err) {
+      toast(err.message || '打开内置授权窗口失败', 'error');
     }
   },
 
@@ -2188,57 +2189,24 @@ const ACTIONS = {
       if (res && res.state) applyServerState(res.state);
       state.testResult = null;
       renderAll();
-      toast(res && res.loggedIn ? '登录状态有效，可以开始填表。' : '尚未检测到登录状态，请重新扫码登录。', res && res.loggedIn ? 'success' : 'error');
+      toast(res && res.loggedIn ? '登录状态有效，可以开始填表。' : '尚未检测到有效登录，请重新点击「登录金山文档」。', res && res.loggedIn ? 'success' : 'error');
     } catch (err) {
       toast(err.message || '刷新登录状态失败', 'error');
     }
   },
 
   async 'logout'() {
-    const ok = await showConfirm({ title: '退出金山文档登录？', message: '退出后需要重新扫码登录才能读写在线表格。本机保存的方案、模板和执行记录不会受影响。', confirmText: '退出登录', cancelText: '取消', danger: true });
+    const ok = await showConfirm({ title: '退出金山文档登录？', message: '退出后软件会删除保存在本机凭据管理器中的授权凭据，之后需要重新登录才能读写在线表格。方案、模板和执行记录不受影响。', confirmText: '退出登录', cancelText: '取消', danger: true });
     if (!ok) return;
     try {
       const s = await window.api.logout();
       applyServerState(s);
       state.testResult = null;
-      state.probeInfo = null;
       renderAll();
       toast('已退出登录。', 'success');
     } catch (err) {
       toast(err.message || '退出登录失败', 'error');
     }
-  },
-
-  async 'open-sheet-probe'() {
-    try {
-      const scheme = getScheme(state.wb.schemeId) || state.schemes.find((s) => s.linkUrl) || null;
-      const linkUrl = (scheme && scheme.linkUrl) || '';
-      if (!linkUrl) {
-        toast('请先在「填表方案」里填好一个在线表格链接，再点采集。', 'error');
-        return;
-      }
-      await window.api.openSheetForProbe(linkUrl);
-      toast('已打开目标表格。等页面完整显示表格内容后直接关闭该窗口，再点「采集接口日志」。', 'info', '采集接口');
-    } catch (err) {
-      toast(err.message || '打开表格失败', 'error');
-    }
-  },
-
-  async 'get-probe'() {
-    try {
-      const info = await window.api.getProbeSummary();
-      state.probeInfo = info;
-      renderView();
-      toast(`已采集 ${info.total} 条请求、${info.endpoints.length} 个接口。`, 'success');
-    } catch (err) {
-      toast(err.message || '采集失败', 'error');
-    }
-  },
-
-  async 'copy-probe'() {
-    const info = state.probeInfo;
-    if (!info) return;
-    await copyText(JSON.stringify(info, null, 2), '接口日志摘要已复制，发给开发者即可完成适配');
   },
 
   async 'test-connection'() {

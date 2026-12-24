@@ -2,25 +2,26 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const ExcelJS = require('exceljs');
 
 const { Store } = require('../src/main/store');
-const { WpsClient, DEFAULT_ENDPOINTS } = require('../src/main/wps');
+const { WpsClient, WpsError, makeError } = require('../src/main/wps');
 const { FillService, analyzeScheme, generateTemplateFile, parseTemplateFile } = require('../src/main/templateService');
 const { buildExampleScheme } = require('../src/shared/seed');
 
-const TEST_COOKIE = 'wps_sid=test-session-abcdef; uid=12345678';
-
-/** 模拟已登录会话下的金山文档网页端读写接口 */
-class MockWebSession {
+/** 模拟金山文档官方 kdocs-cli 工具接口（sheet.get_* / sheet.range_data_batch_update 等） */
+class MockOfficialBridge {
   constructor() {
     this.grid = new Map();
-    this.invalidCookie = false;
+    this.loggedIn = true;
+    this.tokenInvalid = false;
     this.forceUpdateError = false;
+    this.forceBatchError = false;
+    this.updateRangeDataCalled = 0;
+    this.batchUpdateCalled = 0;
     this.calls = [];
     this.setCell(1, 2, '12月22日');
     this.setCell(1, 3, '12月23日');
@@ -46,85 +47,81 @@ class MockWebSession {
     return this.grid.get(this.key(r, c));
   }
 
-  async start() {
-    this.server = http.createServer((req, res) => this.handle(req, res));
-    await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    this.base = `http://127.0.0.1:${this.server.address().port}`;
-    return this.base;
+  async getAuthStatus() {
+    const ok = this.loggedIn && !this.tokenInvalid;
+    return { loggedIn: ok, authenticated: ok, tokenValid: ok, keychainAvailable: true };
   }
 
-  async close() {
-    await new Promise((resolve) => this.server.close(resolve));
-  }
-
-  send(res, status, obj) {
-    const body = JSON.stringify(obj);
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(body);
-  }
-
-  async handle(req, res) {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    let body = null;
-    if (raw) {
-      try {
-        body = JSON.parse(raw);
-      } catch (_) {
-        body = null;
-      }
+  async callTool(tool, params) {
+    this.calls.push({ tool, params });
+    if (this.tokenInvalid) {
+      throw makeError('auth', '金山文档登录状态已失效，请在「WPS 配置」重新点击「登录金山文档」完成授权。', { code: 400006 });
     }
-    const url = new URL(req.url, this.base);
-    this.calls.push({ method: req.method, path: url.pathname, cookie: req.headers.cookie || '' });
-
-    if (!String(req.headers.cookie || '').includes('wps_sid=') || this.invalidCookie) {
-      return this.send(res, 401, { error: 'login required' });
+    if (tool === 'drive.get_share_info') {
+      if (params.link_id !== 'DEMOlink12345') throw makeError('notfound', '分享链接不存在。', { code: 404 });
+      return { file_id: 'FILE1', drive_id: 'DRIVE1', status: 'open' };
     }
-    const m = url.pathname.match(/^\/api\/v3\/office\/file\/([^/]+)\/sheets(?:\/([^/]+)\/cells)?$/);
-    if (!m) return this.send(res, 404, { error: 'not found' });
-    const [, fileId, sheetId] = m;
-    if (!fileId) return this.send(res, 404, { error: 'no file' });
+    if (params.file_id !== 'FILE1') throw makeError('notfound', '找不到在线表格。', { code: 404 });
 
-    if (!sheetId) {
-      return this.send(res, 200, {
-        data: {
-          sheets: [
+    if (tool === 'sheet.get_sheets_info') {
+      return {
+        result: 'ok',
+        detail: {
+          sheetsInfo: [
             {
               sheetId: 1,
-              name: 'Sheet1',
-              index: 1,
-              hidden: false,
-              empty: false,
-              maxRow: 5,
-              maxCol: 11,
-              activeArea: { row_from: 0, row_to: 4, col_from: 0, col_to: 10 },
+              sheetIdx: 0,
+              sheetName: 'Sheet1',
+              sheetType: 'et',
+              isVisible: true,
+              isEmpty: false,
+              rowFrom: 0,
+              rowTo: 4,
+              colFrom: 0,
+              colTo: 10,
+              maxRow: 1048575,
+              maxCol: 16383,
             },
           ],
         },
-      });
+      };
     }
-
-    if (Array.isArray(body && body.cells)) {
-      if (this.forceUpdateError) return this.send(res, 500, { error: 'mock update failure' });
-      const items = body.cells;
-      for (const it of items) this.setCell(Number(it.row) + 1, Number(it.col) + 1, it.value);
-      return this.send(res, 200, { ok: true, written: items.length });
-    }
-
-    const rFrom = Number(body && body.rowFrom !== undefined ? body.rowFrom : 0);
-    const rTo = Number(body && body.rowTo !== undefined ? body.rowTo : rFrom);
-    const cFrom = Number(body && body.colFrom !== undefined ? body.colFrom : 0);
-    const cTo = Number(body && body.colTo !== undefined ? body.colTo : cFrom);
-    const cells = [];
-    for (let r = rFrom; r <= rTo; r++) {
-      for (let c = cFrom; c <= cTo; c++) {
-        const v = this.getCell(r + 1, c + 1);
-        if (v !== undefined && v !== '') {
-          cells.push({ row: r, col: c, text: v, original: v });
+    if (tool === 'sheet.get_range_data') {
+      assert.equal(params.worksheet_id, 1);
+      const { rowFrom, rowTo, colFrom, colTo } = params.range;
+      const rangeData = [];
+      for (let r = rowFrom; r <= rowTo; r++) {
+        for (let c = colFrom; c <= colTo; c++) {
+          const v = this.getCell(r + 1, c + 1);
+          if (v !== undefined && v !== '') {
+            rangeData.push({ cellText: v, rowFrom: r, rowTo: r, colFrom: c, colTo: c });
+          }
         }
       }
+      return { result: 'ok', detail: { rangeData } };
     }
-    return this.send(res, 200, { data: { cells } });
+    if (tool === 'sheet.range_data_batch_update') {
+      this.batchUpdateCalled++;
+      if (this.forceBatchError) throw makeError('api', 'batch update unsupported', { code: 400100 });
+      if (this.forceUpdateError) throw makeError('api', 'mock update failure');
+      for (const op of params.range_data) {
+        assert.equal(op.op_type, 'cell_operation_type_formula');
+        for (let r = op.row_from; r <= op.row_to; r++) {
+          for (let c = op.col_from; c <= op.col_to; c++) this.setCell(r + 1, c + 1, op.formula);
+        }
+      }
+      return {};
+    }
+    if (tool === 'sheet.update_range_data') {
+      this.updateRangeDataCalled++;
+      if (this.forceUpdateError) throw makeError('api', 'mock update failure');
+      for (const op of params.rangeData) {
+        assert.equal(op.opType, 'formula');
+        this.setCell(op.rowFrom + 1, op.colFrom + 1, op.formula);
+      }
+      return { detail: {}, result: 'ok' };
+    }
+    throw new Error(`unexpected tool: ${tool}`);
   }
 }
 
@@ -137,36 +134,25 @@ let tmp;
 let store;
 let wps;
 let service;
-let loggedIn = true;
 
-const sessionProvider = {
-  isLoggedIn: async () => loggedIn,
-  getCookieHeader: async () => TEST_COOKIE,
-};
-
-test.before(async () => {
-  loggedIn = true;
-  mock = new MockWebSession();
-  const base = await mock.start();
-  process.env.WPS_API_BASE = base;
+test.before(() => {
+  mock = new MockOfficialBridge();
   tmp = tempDir();
   store = new Store({ dir: path.join(tmp, 'userdata') });
   store.data.schemes = [];
   store.saveScheme({ ...buildExampleScheme(), linkUrl: 'https://www.kdocs.cn/l/DEMOlink12345', fileId: 'FILE1' });
   store.setLoginState(true);
-  wps = new WpsClient({ store, sessionProvider });
+  wps = new WpsClient({ store, cliBridge: mock });
   service = new FillService({ wps, store });
 });
 
-test.after(async () => {
-  delete process.env.WPS_API_BASE;
-  await mock.close();
-});
-
-test('默认网页接口候选包含工作表、读取与写入', () => {
-  assert.ok(DEFAULT_ENDPOINTS.sheets.some((p) => p.includes('/sheets')));
-  assert.ok(DEFAULT_ENDPOINTS.range.some((p) => p.includes('/cells')));
-  assert.ok(DEFAULT_ENDPOINTS.update.some((p) => p.includes('/cells')));
+test('分享链接通过官方 get_share_info 解析为真实 file_id 并校验链接格式', async () => {
+  const meta = await wps.resolveLink('https://www.kdocs.cn/l/DEMOlink12345');
+  assert.equal(meta.fileId, 'FILE1');
+  assert.equal(meta.driveId, 'DRIVE1');
+  assert.equal(meta.linkId, 'DEMOlink12345');
+  await assert.rejects(() => Promise.resolve(wps.resolveLink('not-a-link')), /分享 ID/);
+  await assert.rejects(() => wps.resolveLink('https://www.kdocs.cn/l/UNKNOWN123'), /不存在|取消分享/);
 });
 
 test('未登录时给出明确的中文登录提示', async () => {
@@ -174,7 +160,7 @@ test('未登录时给出明确的中文登录提示', async () => {
   const s = new Store({ dir });
   const client = new WpsClient({
     store: s,
-    sessionProvider: { isLoggedIn: async () => false, getCookieHeader: async () => '' },
+    cliBridge: { getAuthStatus: async () => ({ loggedIn: false, authenticated: false }) },
   });
   await assert.rejects(
     () => client.ensureAccessToken(),
@@ -182,20 +168,21 @@ test('未登录时给出明确的中文登录提示', async () => {
   );
 });
 
-test('会话失效（401）时返回中文鉴权错误', async () => {
-  mock.invalidCookie = true;
+test('Token 失效（400006）时返回中文鉴权错误', async () => {
+  mock.tokenInvalid = true;
   try {
     await assert.rejects(
       () => wps.getSheets('FILE1'),
-      (err) => err.kind === 'auth' && /登录状态已失效/.test(err.message)
+      (err) => err.kind === 'auth' && /登录|授权/.test(err.message)
     );
   } finally {
-    mock.invalidCookie = false;
+    mock.tokenInvalid = false;
   }
 });
 
 test('analyzeScheme 能识别结构：10 个日期列 + 4 个指标行', async () => {
   const res = await analyzeScheme(wps, { linkUrl: 'https://www.kdocs.cn/l/DEMOlink12345' });
+  assert.equal(res.fileId, 'FILE1');
   assert.equal(res.worksheetName, 'Sheet1');
   assert.equal(res.dateColumns.length, 10);
   assert.equal(res.dateColumns[0].header, '12月22日');
@@ -205,7 +192,7 @@ test('analyzeScheme 能识别结构：10 个日期列 + 4 个指标行', async (
     ['2:指标A消耗', '3:指标A成交', '4:指标B消耗', '5:指标B成交']
   );
   assert.equal(res.warnings.length, 0);
-  assert.ok(mock.calls.some((c) => String(c.cookie).includes('wps_sid=')));
+  assert.ok(mock.calls.some((c) => c.tool === 'sheet.get_range_data' && c.params.response_mode === 'structured'));
 });
 
 test('模板生成 → 填写 → 解析 → 预览 → 写入 → 回读校验', async () => {
@@ -272,6 +259,7 @@ test('模板生成 → 填写 → 解析 → 预览 → 写入 → 回读校验'
   assert.equal(mock.getCell(5, 3), '88.8');
   assert.equal(mock.getCell(2, 4), '100');
   assert.equal(mock.getCell(5, 4), '400');
+  assert.ok(mock.batchUpdateCalled > 0);
   assert.equal(service.previewCache.size, 0);
   const history = store.listHistory();
   assert.equal(history[0].type, 'write');
@@ -317,7 +305,25 @@ test('日期跨年时按模板完整日期匹配带年份的表头', async () =>
   assert.equal(preview.cells[0].date, '2025-12-23');
 });
 
-test('写入接口 5xx 时返回失败且不误报成功', async () => {
+test('首选 range_data_batch_update 不可用时自动回退 update_range_data', async () => {
+  const ok = await wps.batchUpdate('FILE1', 1, [
+    { op_type: 'cell_operation_type_formula', row_from: 10, row_to: 10, col_from: 2, col_to: 2, formula: '42' },
+  ]);
+  assert.equal(ok.written, 1);
+  mock.forceBatchError = true;
+  try {
+    const res = await wps.batchUpdate('FILE1', 1, [
+      { op_type: 'cell_operation_type_formula', row_from: 10, row_to: 10, col_from: 3, col_to: 3, formula: '77' },
+    ]);
+    assert.equal(res.written, 1);
+    assert.equal(mock.getCell(11, 4), '77');
+    assert.ok(mock.updateRangeDataCalled >= 1);
+  } finally {
+    mock.forceBatchError = false;
+  }
+});
+
+test('写入接口失败时返回失败且不误报成功', async () => {
   const scheme = store.getScheme('seed-example');
   const tpl = path.join(tmp, '失败.xlsx');
   await generateTemplateFile({ scheme, startDate: '2026-12-23', endDate: '2026-12-23', filePath: tpl });
@@ -334,4 +340,9 @@ test('写入接口 5xx 时返回失败且不误报成功', async () => {
   assert.equal(res.written, 0);
   assert.equal(res.failedCount, 1);
   assert.equal(store.listHistory()[0].status, 'failed');
+});
+
+test('WpsError 类型契约保持兼容', () => {
+  const e = makeError('auth', 'x');
+  assert.ok(e instanceof WpsError);
 });
