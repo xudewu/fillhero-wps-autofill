@@ -56,6 +56,18 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Ensure release tag exists on remote
+        if: steps.check.outputs.exists == 'false'
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1; then
+            git tag -f "v$VERSION"
+            git push origin "refs/tags/v$VERSION"
+          fi
+
       - name: Build and publish GitHub Release
         if: steps.check.outputs.exists == 'false'
         run: npx electron-builder --win nsis --x64 --publish always
