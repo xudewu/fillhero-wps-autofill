@@ -77,6 +77,15 @@ jobs:
             git push origin "refs/tags/v$VERSION"
           fi
 
+      - name: Pre-create GitHub Release to avoid concurrent duplicate creation
+        if: steps.check.outputs.exists == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --title "v$VERSION" --notes "填表侠 v$VERSION" --verify-tag
+
       - name: Build and publish GitHub Release
         if: steps.check.outputs.exists == 'false'
         run: npx electron-builder --win nsis --x64 --publish always
