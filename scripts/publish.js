@@ -66,6 +66,27 @@ function pkgVersion() {
   return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 }
 
+function bumpVersionInFile(filePath, type) {
+  if (!fs.existsSync(filePath)) return null;
+  const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!data.version) return null;
+  const parts = String(data.version).split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  if (type === 'major') {
+    parts[0] += 1; parts[1] = 0; parts[2] = 0;
+  } else if (type === 'minor') {
+    parts[1] += 1; parts[2] = 0;
+  } else {
+    parts[2] += 1;
+  }
+  data.version = parts.join('.');
+  if (data.packages && data.packages[''] && data.packages[''].version) {
+    data.packages[''].version = data.version;
+  }
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  return data.version;
+}
+
 function statusPorcelain() {
   return run('git', ['status', '--porcelain']);
 }
@@ -172,8 +193,8 @@ async function main() {
   if (bump) {
     console.log(`正在升级版本号（${bump}）…`);
     if (!dryRun) {
-      run('npm', ['version', bump, '--no-git-tag-version'], { inherit: true });
-      newVersion = pkgVersion();
+      newVersion = bumpVersionInFile(path.join(root, 'package.json'), bump);
+      bumpVersionInFile(path.join(root, 'package-lock.json'), bump);
     } else {
       console.log(`  [dry-run] 将执行 npm version ${bump} --no-git-tag-version（当前 ${newVersion}）`);
     }
