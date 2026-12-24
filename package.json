@@ -1,6 +1,6 @@
 {
   "name": "fillhero-wps-autofill",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "填表侠 · WPS 自动填表助手：设置行、生成模板、导入数据、按日期自动回填金山文档在线表格",
   "main": "src/main/main.js",
   "author": "FillHero",
@@ -81,12 +81,6 @@
       "unicode": true,
       "displayLanguageSelector": false,
       "artifactName": "填表侠-WPS自动填表助手-Setup-${version}.${ext}"
-    },
-    "extraResources": [
-      {
-        "from": "vendor/kdocs-cli/kdocs-cli.exe",
-        "to": "kdocs-cli/kdocs-cli.exe"
-      }
-    ]
+    }
   }
 }

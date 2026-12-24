@@ -3,7 +3,7 @@
 把 Excel 里填好的数据，按日期自动填进**个人金山文档 / WPS 在线表格**的 Windows 桌面软件。
 
 - 仓库：<https://github.com/xudewu/fillhero-wps-autofill>
-- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.4.1.exe`（Windows x64）
+- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.4.2.exe`（Windows x64）
 - 下载最新版：<https://github.com/xudewu/fillhero-wps-autofill/releases/latest>
 
 > **开箱即用（个人版）**：不用企业 WPS、不用开放平台应用、不用新建脚本、不用复制代码、不用手动生成令牌。基于**金山文档官方 `kdocs-cli` 与官方表格接口**，个人账号 OAuth 授权一次即可长期使用。
@@ -37,7 +37,7 @@
 
 - **自动检查**：安装版启动后自动检查最新 Release（`latest.yml`）。发现新版本会在后台下载，完成后出现「重启更新 vX.Y.Z」按钮，本机方案保留。
 - **手动检查**：「WPS 配置 → 软件更新 → 检查更新」。
-- **发布新版本**（维护者）：只要 `main` 上的 `package.json` 版本号尚未发布过，GitHub Actions（`.github/workflows/release.yml`）会自动跑测试、从金山官方 CDN 下载校验内置 `kdocs-cli`、构建 NSIS 安装包并发布 Release（含 `exe`、`blockmap`、`latest.yml`）。
+- **发布新版本**（维护者）：只要 `main` 上的 `package.json` 版本号尚未发布过，GitHub Actions（`.github/workflows/release.yml`）会自动跑测试、构建 NSIS 安装包并发布 Release（含 `exe`、`blockmap`、`latest.yml`）。
 
   最省事的方式是双击项目根目录的 **`发布更新.bat`**（等价于执行 `node scripts/publish.js`）：
 
@@ -64,14 +64,14 @@
 ```bash
 npm install            # 安装依赖
 npm test               # 自动化测试（核心算法 + 官方接口契约 Mock 全流程 + 更新状态机 + 桥接单测）
-npm run fetch-cli      # 从官方 CDN 下载并 SHA256 校验内置 kdocs-cli 到 vendor/kdocs-cli/
+npm run fetch-cli      # 可选：预先下载官方 kdocs-cli 到 vendor/kdocs-cli/ 供本地开发免下载
 npm start              # 开发模式启动（未下载 CLI 时首次运行也会自动下载到用户目录）
 npm run dist           # 拉取官方 CLI 并构建本地 NSIS 安装包（不发布）
 npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
 node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布
 ```
 
-目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心、预置方案）、`vendor/kdocs-cli`（官方二进制，git 忽略、打包内置）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
+目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
 
 ### 预置方案与隐私
 
