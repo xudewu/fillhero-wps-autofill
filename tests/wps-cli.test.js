@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const { extractExeFromZip, mapCliError, cleanChildEnv } = require('../src/main/kdocsCli');
+const { extractExeFromZip, buildDirectLoginUrl, mapCliError, cleanChildEnv } = require('../src/main/kdocsCli');
 const { Store } = require('../src/main/store');
 
 /** 构造一个只含 kdocs-cli.exe 的单文件 ZIP 用于纯本地测试 */
@@ -64,6 +64,16 @@ test('官方错误码映射为正确的 kind 与中文提示', () => {
   assert.equal(mapCliError({ code: 403, message: 'forbidden' }).kind, 'permission');
   assert.equal(mapCliError({ stderrText: '文件不存在', exitCode: 1 }).kind, 'notfound');
   assert.equal(mapCliError({ isTimeout: true, exitCode: 1 }).kind, 'network');
+});
+
+test('由官方授权引导链接生成直达 WPS 登录回调地址', () => {
+  const url = buildDirectLoginUrl('https://mcp-center.wps.cn/kdocs-auth/auth-guide?auth_code=20a2d623-e207-c1f2-29dd-efa3e3a017f3');
+  assert.equal(
+    url,
+    'https://account.wps.cn/login?cb=' +
+      encodeURIComponent('https://api.wps.cn/office/v5/ai/skill_hub/users/callback?code=20a2d623-e207-c1f2-29dd-efa3e3a017f3')
+  );
+  assert.equal(buildDirectLoginUrl('https://example.com/other'), '');
 });
 
 test('子进程环境剔除代理变量避免本地失效代理端口干扰', () => {

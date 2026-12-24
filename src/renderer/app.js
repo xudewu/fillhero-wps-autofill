@@ -1068,8 +1068,8 @@ function renderSettings() {
             <p>${ready
               ? '凭据已保存在 Windows 凭据管理器，解析表格、生成模板、导入回填都可以直接使用。'
               : loggingIn
-                ? '已生成授权页。若浏览器没有自动弹出，可点下方「在浏览器打开授权页」或用软件内置窗口完成确认。'
-                : '点「登录金山文档」会自动打开授权页；浏览器已登录个人 WPS 账号时通常几秒即可自动完成。'}</p>
+                ? '已调起授权确认：浏览器已登录个人 WPS 时通常几秒自动完成；若未自动弹出，可点「在浏览器打开授权页」或用内置窗口扫码确认。'
+                : '点「登录金山文档」会自动打开官方授权确认；浏览器已登录个人 WPS 账号时通常几秒即可自动完成，无需手动复制令牌。'}</p>
           </div>
         </div>
         ${loggingIn
@@ -2148,7 +2148,7 @@ const ACTIONS = {
       const res = await window.api.startLogin();
       if (res && res.state) applyServerState(res.state);
       renderAll();
-      toast('正在等待授权确认：若浏览器未自动弹出授权页，可点「在浏览器打开授权页」按钮。', 'info', '登录中');
+      toast('正在等待官方授权确认：浏览器已登录个人 WPS 时通常几秒自动完成；若未弹出，可点「在浏览器打开授权页」或「用内置窗口打开」。', 'info', '登录中');
     } catch (err) {
       toast(err.message || '启动登录失败', 'error');
     }

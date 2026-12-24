@@ -72,6 +72,15 @@ function extractExeFromZip(zipBuf) {
   throw new Error('压缩包中未找到 kdocs-cli.exe。');
 }
 
+/** 由官方 auth-guide 链接提取 auth_code，拼出直达最终 WPS 登录回调的地址（浏览器已有个人 WPS 登录态时可自动完成授权，无需再点引导页按钮） */
+function buildDirectLoginUrl(authGuideUrl) {
+  const s = String(authGuideUrl || '');
+  const m = s.match(/[?&]auth_code=([0-9a-f-]{36})/i);
+  if (!m) return '';
+  const cb = `https://api.wps.cn/office/v5/ai/skill_hub/users/callback?code=${m[1]}`;
+  return `https://account.wps.cn/login?cb=${encodeURIComponent(cb)}`;
+}
+
 function parseJsonLoose(text) {
   const s = String(text || '').trim();
   if (!s) return null;
@@ -134,7 +143,7 @@ class KdocsCliBridge {
 
     // 登录状态（推送给渲染层展示）
     this._loginProc = null;
-    this._authInfo = { loggingIn: false, authUrl: '', lastError: '', startedAt: 0 };
+    this._authInfo = { loggingIn: false, authUrl: '', loginUrl: '', lastError: '', startedAt: 0 };
     this._authListener = null;
   }
 
@@ -353,7 +362,7 @@ class KdocsCliBridge {
         return;
       }
       self._loginProc = proc;
-      self._authInfo = { loggingIn: true, authUrl: '', lastError: '', startedAt: Date.now() };
+      self._authInfo = { loggingIn: true, authUrl: '', loginUrl: '', lastError: '', startedAt: Date.now() };
       let urlResolved = false;
       let settled = false;
       let buf = '';
@@ -372,6 +381,7 @@ class KdocsCliBridge {
         const m = buf.match(/https?:\/\/(?:mcp-center\.wps\.cn|account\.wps\.cn)[^\s"']+/);
         if (m && !self._authInfo.authUrl) {
           self._authInfo.authUrl = m[0];
+          self._authInfo.loginUrl = buildDirectLoginUrl(m[0]);
           self._emitAuth();
         }
         if (!urlResolved && self._authInfo.authUrl) {
@@ -468,7 +478,7 @@ class KdocsCliBridge {
     } catch (_) {
       /* ignore */
     }
-    this._authInfo = { loggingIn: false, authUrl: '', lastError: '', startedAt: 0 };
+    this._authInfo = { loggingIn: false, authUrl: '', loginUrl: '', lastError: '', startedAt: 0 };
     this._emitAuth({ loggedOut: true });
     return this.getAuthState();
   }
@@ -481,6 +491,7 @@ module.exports = {
   CLI_ZIP_SHA256,
   CLI_EXE_SHA256,
   extractExeFromZip,
+  buildDirectLoginUrl,
   mapCliError,
   cleanChildEnv,
 };

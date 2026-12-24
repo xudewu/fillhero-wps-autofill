@@ -3,7 +3,7 @@
 把 Excel 里填好的数据，按日期自动填进**个人金山文档 / WPS 在线表格**的 Windows 桌面软件。
 
 - 仓库：<https://github.com/xudewu/fillhero-wps-autofill>
-- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.4.0.exe`（Windows x64）
+- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.4.1.exe`（Windows x64）
 - 下载最新版：<https://github.com/xudewu/fillhero-wps-autofill/releases/latest>
 
 > **开箱即用（个人版）**：不用企业 WPS、不用开放平台应用、不用新建脚本、不用复制代码、不用手动生成令牌。基于**金山文档官方 `kdocs-cli` 与官方表格接口**，个人账号 OAuth 授权一次即可长期使用。

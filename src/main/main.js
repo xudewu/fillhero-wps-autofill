@@ -17,7 +17,7 @@ let mainWindow = null;
 let store = null;
 let kdocsBridge = null;
 let authWindow = null;
-let authState = { loggedIn: false, loggingIn: false, authUrl: '', lastError: '' };
+let authState = { loggedIn: false, loggingIn: false, authUrl: '', loginUrl: '', lastError: '' };
 let wps = null;
 let fillService = null;
 let updater = null;
@@ -67,7 +67,7 @@ function authStatePublic() {
     loggedIn: !!authState.loggedIn,
     loggingIn: !!authState.loggingIn,
     lastError: authState.lastError || '',
-    hasAuthUrl: !!authState.authUrl,
+    hasAuthUrl: !!(authState.loginUrl || authState.authUrl),
   };
 }
 
@@ -161,6 +161,9 @@ function registerIpc() {
     await kdocsBridge.startLogin({ timeoutMs: 300000 });
     authState = { ...authState, ...kdocsBridge.getAuthState(), loggingIn: true, lastError: '' };
     broadcastAuthState();
+    // 直达最终 WPS 登录回调地址：浏览器已有个人 WPS 登录态时无需点击即可自动完成授权
+    const target = authState.loginUrl || authState.authUrl;
+    if (target) shell.openExternal(target).catch((err) => logError('login-openExternal', err));
     return { ...authStatePublic(), state: getPublicState() };
   });
 
@@ -172,8 +175,9 @@ function registerIpc() {
   });
 
   handle('login:openExternal', async () => {
-    if (!authState.authUrl) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
-    await shell.openExternal(authState.authUrl);
+    const target = authState.loginUrl || authState.authUrl;
+    if (!target) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
+    await shell.openExternal(target);
     return true;
   });
 
@@ -196,7 +200,7 @@ function registerIpc() {
   handle('login:logout', async () => {
     if (kdocsBridge) await kdocsBridge.logout();
     closeAuthWindow();
-    authState = { loggedIn: false, loggingIn: false, authUrl: '', lastError: '' };
+    authState = { loggedIn: false, loggingIn: false, authUrl: '', loginUrl: '', lastError: '' };
     store.setLoginState(false);
     broadcastAuthState();
     return getPublicState();
@@ -458,6 +462,7 @@ function bootstrap() {
   kdocsBridge.setAuthListener((st) => {
     authState.loggingIn = !!st.loggingIn;
     if (st.authUrl !== undefined) authState.authUrl = st.authUrl || '';
+    if (st.loginUrl !== undefined) authState.loginUrl = st.loginUrl || '';
     authState.lastError = st.lastError || '';
     if (st.loggedIn === true) {
       authState.loggedIn = true;
