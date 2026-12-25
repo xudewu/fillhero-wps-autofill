@@ -15,6 +15,10 @@ function releasePageUrl(feed = UPDATE_FEED) {
   return `https://github.com/${feed.owner}/${feed.repo}/releases`;
 }
 
+function latestReleaseUrl(feed = UPDATE_FEED) {
+  return `https://github.com/${feed.owner}/${feed.repo}/releases/latest`;
+}
+
 function normalizeNotes(notes) {
   if (!notes) return '';
   if (Array.isArray(notes)) {
@@ -34,7 +38,7 @@ function normalizeNotes(notes) {
 function classifyUpdateError(err) {
   const raw = String((err && err.message) || err || '');
   if (/timeout|timed out|ETIMEDOUT|stalled/i.test(raw)) {
-    return { kind: 'network', message: '连接更新服务器超时，请检查网络后重试。', raw };
+    return { kind: 'network', message: '连接更新服务器超时（当前网络访问 GitHub 可能受限）。可点击「手动下载最新版」在浏览器直接下载安装，或稍后重试。', raw };
   }
   if (/404|not found|latest\.ya?ml|cannot find/i.test(raw)) {
     return { kind: 'not-found', message: '暂时没有找到已发布的版本（可能尚未发布 Release），请稍后再试。', raw };
@@ -102,6 +106,7 @@ class UpdateManager {
       enabled,
       autoCheck: this.isAutoCheck(),
       releaseUrl: releasePageUrl(this.feed),
+      latestReleaseUrl: latestReleaseUrl(this.feed),
       feed: { provider: this.feed.provider, owner: this.feed.owner, repo: this.feed.repo },
     };
   }
@@ -308,4 +313,4 @@ class UpdateManager {
   }
 }
 
-module.exports = { UpdateManager, UPDATE_FEED, releasePageUrl, classifyUpdateError, normalizeNotes };
+module.exports = { UpdateManager, UPDATE_FEED, releasePageUrl, latestReleaseUrl, classifyUpdateError, normalizeNotes };

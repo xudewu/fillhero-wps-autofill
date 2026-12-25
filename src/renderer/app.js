@@ -160,7 +160,10 @@ const state = {
     result: null,
     error: '',
     errorKind: '',
+    skipExisting: false,
   },
+  cli: null,
+  watch: null,
 
   settingsDraft: { apiBase: 'https://www.kdocs.cn' },
   settingsDirty: false,
@@ -195,6 +198,20 @@ async function boot() {
     if (window.api.onUpdateStatus) {
       window.api.onUpdateStatus((st) => handleUpdateStatus(st));
     }
+    if (window.api.onCliStatus) {
+      window.api.onCliStatus((st) => {
+        state.cli = st;
+        const el = document.getElementById('cli-panel');
+        if (el) el.innerHTML = renderCliPanel();
+      });
+    }
+    if (window.api.onWatchStatus) {
+      window.api.onWatchStatus((st) => {
+        state.watch = st;
+        const el = document.getElementById('watch-panel');
+        if (el) el.innerHTML = renderWatchPanel();
+      });
+    }
     if (window.api.onLoginStatus) {
       window.api.onLoginStatus(() => {
         refreshServerState().then(() => renderAll()).catch(() => {});
@@ -213,6 +230,8 @@ function applyServerState(s) {
   state.schemes = Array.isArray(s.schemes) ? s.schemes : [];
   state.history = Array.isArray(s.history) ? s.history : [];
   if (s.update) state.update = s.update;
+  if (s.cli) state.cli = s.cli;
+  if (s.watch) state.watch = s.watch;
 }
 
 async function refreshServerState() {
@@ -370,6 +389,12 @@ function renderUpdatePanel() {
   const notes = status === 'downloaded' || status === 'available'
     ? (u.releaseNotes ? `<div class="update-notes"><b>更新内容</b><div>${esc(u.releaseNotes).slice(0, 600)}</div></div>` : '')
     : '';
+  const latestUrl = u.latestReleaseUrl || 'https://github.com/xudewu/fillhero-wps-autofill/releases/latest';
+  const manualFallback = status === 'error'
+    ? `<div class="mini-tip" style="margin-top:10px;padding:10px 12px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px">
+        <strong>网络受限也能更新：</strong>当前网络访问 GitHub 不稳定时，点下方「手动下载最新版」在浏览器下载安装包后覆盖安装（方案与登录凭据都会保留）。如果电脑浏览器也打不开 GitHub，可用手机浏览器打开链接下载，或复制链接到下载工具。
+       </div>`
+    : '';
   return `
     <div class="update-current">
       <span class="update-ver">v${esc(u.currentVersion || state.app.version || '')}</span>
@@ -378,10 +403,13 @@ function renderUpdatePanel() {
     <div class="banner ${tone} update-banner">${icon(status === 'error' ? 'alert' : status === 'downloaded' ? 'checkCircle' : status === 'downloading' || status === 'checking' ? 'refresh' : 'info')}<div class="flex-1">${esc(updateStatusText(u))}</div></div>
     ${progress}
     ${notes}
+    ${manualFallback}
     <div class="update-actions">
       <button class="btn btn-primary btn-sm" data-action="check-update" ${canCheck ? '' : 'disabled'}>${icon('refresh')}${busy ? '检查中…' : '检查更新'}</button>
       ${canInstall ? `<button class="btn btn-teal btn-sm" data-action="install-update">${icon('download')}立即重启安装</button>` : ''}
-      ${u.releaseUrl ? `<button class="btn btn-ghost btn-sm" data-action="open-release">${icon('external')}发布页</button>` : ''}
+      ${status === 'error' ? `<button class="btn btn-teal btn-sm" data-action="open-latest-release">${icon('external')}手动下载最新版</button>` : ''}
+      ${u.releaseUrl ? `<button class="btn btn-ghost btn-sm" data-action="open-release">${icon('external')}${status === 'error' ? '全部版本' : '发布页'}</button>` : ''}
+      ${status === 'error' ? `<button class="btn btn-ghost btn-sm" data-action="copy-download-link">复制下载链接</button>` : ''}
     </div>
     <label class="update-auto"><input type="checkbox" data-change="auto-check-update" ${u.autoCheck ? 'checked' : ''} ${u.enabled ? '' : 'disabled'}> 启动时自动检查并后台下载更新</label>`;
 }
@@ -867,8 +895,36 @@ function renderWorkbench() {
         <div class="dropzone ${!ready ? 'locked' : ''} ${wb.previewLoading ? 'is-loading' : ''}" id="dropzone" data-action="${!ready ? 'goto' : 'pick-template'}" data-view="settings">
           ${dropContent}
         </div>
+        <label class="update-auto" style="display:flex;align-items:center;gap:6px;margin-top:12px;cursor:pointer">
+          <input type="checkbox" data-change="wb-skip-existing" ${wb.skipExisting ? 'checked' : ''}>
+          <span><b>只填空白格</b>：跳过在线表已有数据的单元格，不覆盖他人已填内容</span>
+        </label>
         <div class="mini-tip"><strong>日期怎么对应？</strong> 模板里的 2026-12-23 会匹配在线表头中的「12月23日」或「2026-12-23」；找不到对应列时会明确提示，不会乱填到其他列。</div>
       </div>
+    </div>
+
+    <div class="card" style="margin-top:18px;padding:18px 22px">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>
+          <div class="wb-step green"><span class="num" style="background:var(--teal,#0d9488)">自</span>文件夹自动导入（投放即填）</div>
+          <p class="desc" style="margin-top:6px">指定一个文件夹后，把填好的模板 .xlsx 复制进去，软件会自动识别方案、按日期写入并回读校验，成功后移入「已归档」子文件夹。</p>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" data-action="watch-pick-folder">${icon('folder')}${(state.watch && state.watch.folder) ? '更换文件夹' : '选择投放文件夹'}</button>
+          ${state.watch && state.watch.folder ? `<button class="btn btn-ghost btn-sm" data-action="watch-open-folder">${icon('external')}打开文件夹</button>` : ''}
+          <button class="btn btn-primary btn-sm" data-action="watch-scan-now" ${!isConnected() ? 'disabled title="需先登录金山文档"' : ''}>${icon('refresh')}立即扫描一次</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:12.5px;margin:8px 0;word-break:break-all">投放目录：${state.watch && state.watch.folder ? esc(state.watch.folder) : '尚未选择'}</div>
+      <div class="row" style="gap:20px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
+          <input type="checkbox" data-change="watch-enabled" ${state.watch && state.watch.enabled ? 'checked' : ''}> 开启后台自动导入
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px" title="自动模式默认保护在线已有数据">
+          <input type="checkbox" data-change="watch-skip-existing" ${!state.watch || state.watch.skipExisting !== false ? 'checked' : ''}> 自动导入只填空白格（推荐）
+        </label>
+      </div>
+      <div id="watch-panel">${renderWatchPanel()}</div>
     </div>
 
     ${wb.error ? `<div class="banner error mt-14">${icon('alert')}<div class="flex-1">${esc(wb.error)}</div>${wb.errorKind === 'auth' || wb.errorKind === 'permission' || wb.errorKind === 'config' ? `<button class="btn btn-primary btn-sm" data-action="goto" data-view="settings">去 WPS 配置</button>` : ''}</div>` : ''}
@@ -909,7 +965,7 @@ function renderPreview() {
     ? `<div class="table-wrap table-scroll"><table class="data-table">
         <thead><tr><th>模板行</th><th>日期</th><th>指标</th><th>目标单元格</th><th>当前值</th><th>将写入</th><th>状态</th></tr></thead>
         <tbody>${displayCells.map((c) => {
-          const badge = c.overwrite ? '<span class="pill amber">覆盖</span>' : c.same ? '<span class="pill teal">内容相同</span>' : '<span class="pill blue">新增</span>';
+          const badge = c.skippedExisting ? '<span class="pill teal">跳过已有值</span>' : c.overwrite ? '<span class="pill amber">覆盖</span>' : c.same ? '<span class="pill teal">内容相同</span>' : '<span class="pill blue">新增</span>';
           return `<tr>
             <td class="muted">第 ${c.templateRow} 行</td>
             <td class="cell-date">${esc(c.date)}</td>
@@ -925,8 +981,12 @@ function renderPreview() {
     : `<div class="empty-state" style="margin:0 24px 18px;padding:24px"><div class="empty-icon">${icon('table')}</div><h4>没有可写入的数据</h4><p>模板里的数值列都是空的，或者日期/指标没有通过校验。填写数值后重新导入即可。</p></div>`;
 
   const note = p.canWrite
-    ? `确认后将把 <b>${s.writeCount}</b> 个数值写入「<b>${esc(p.online.worksheetName)}</b>」${s.overwriteCount ? `，其中 <b style="color:var(--amber)">${s.overwriteCount}</b> 格已有内容将被覆盖` : ''}。写入后会逐格回读校验。`
-    : '请先修正上面的问题，修改模板或方案后重新导入；当前不会写入任何数据。';
+    ? `确认后将把 <b>${s.writeCount}</b> 个数值写入「<b>${esc(p.online.worksheetName)}</b>」${s.overwriteCount ? `，其中 <b style="color:var(--amber)">${s.overwriteCount}</b> 格已有内容将被覆盖` : '，不覆盖任何已有内容'}${s.skipExistingCount ? `（另按「只填空白格」跳过已有值 ${s.skipExistingCount} 格）` : ''}。写入后会逐格回读校验。`
+    : p.cannotReason === 'all_skipped'
+      ? `「只填空白格」保护生效：目标单元格在线表里均已有数据（共 ${s.skipExistingCount} 格），本次<b>无需写入任何内容</b>，关闭预览即可。`
+      : p.cannotReason === 'no_data'
+        ? '模板数值列没有可写入的有效数值，或模板日期/指标未匹配到在线列。填写后重新导入即可。'
+        : '请先修正上面的问题，修改模板或方案后重新导入；当前不会写入任何数据。';
 
   return `
   <div class="preview-card card" id="preview-card">
@@ -941,6 +1001,7 @@ function renderPreview() {
       <div class="pstat green">将写入 <b>${s.writeCount}</b> 格</div>
       <div class="pstat amber">覆盖 <b>${s.overwriteCount}</b> 格</div>
       ${s.sameCount ? `<div class="pstat">内容相同 <b>${s.sameCount}</b> 格</div>` : ''}
+      ${s.skipExistingCount ? `<div class="pstat green">只填空白跳过 <b>${s.skipExistingCount}</b> 格</div>` : ''}
       <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
       ${s.errorCount ? `<div class="pstat red">需修正 <b>${s.errorCount}</b> 项</div>` : ''}
     </div>
@@ -1049,6 +1110,49 @@ function renderHistory() {
  * 渲染：WPS 配置
  * ============================================================ */
 
+function renderCliPanel() {
+  const c = state.cli || {};
+  const ver = c.version || '2.10.4';
+  let badge = '<span class="pill blue">首次使用自动下载</span>';
+  if (c.downloading) badge = `<span class="pill amber">下载中 ${Number(c.percent) || 0}%</span>`;
+  else if (c.error) badge = '<span class="pill amber">下载未成功</span>';
+  else if (c.installed) badge = '<span class="pill teal">已就绪</span>';
+  const progress = c.downloading
+    ? `<div class="update-progress"><div class="update-progress-bar" style="width:${Math.max(0, Math.min(100, Number(c.percent) || 0))}%"></div></div>
+       <div class="update-progress-meta"><span>正在从金山官方 CDN 下载并校验组件</span><span>${c.received ? `${fmtBytes(c.received)}${c.total ? ' / ' + fmtBytes(c.total) : ''}` : ''}</span></div>`
+    : '';
+  return `
+    <div style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--line,#e2e8f0)">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div style="font-weight:600;font-size:13px">官方表格组件 kdocs-cli v${esc(ver)} ${badge}</div>
+        <div class="row" style="gap:6px">
+          <button class="btn btn-ghost btn-sm" data-action="retry-cli-download" ${c.downloading ? 'disabled' : ''}>${icon('refresh')}${c.error || !c.installed ? '下载/重试组件' : '重新校验组件'}</button>
+          <button class="btn btn-ghost btn-sm" data-action="reload-cli-spec" title="修改 kdocs-cli-config.json 后点此重载版本配置">重载配置</button>
+        </div>
+      </div>
+      ${progress}
+      ${c.error ? `<div class="banner error mt-14">${icon('alert')}<div>${esc(c.error)}<div class="muted" style="font-size:11.5px;margin-top:4px">网络恢复后点击右侧「下载/重试组件」即可重新下载，已下载完成的登录凭据不受影响。</div></div></div>` : ''}
+      ${c.warning ? `<div class="banner warn mt-14">${icon('alert')}<div>${esc(c.warning)}</div></div>` : ''}
+      <div class="mini-tip" style="margin-top:8px">内置默认 v${esc(c.defaultVersion || '2.10.4')}，下载后会做 SHA256 双重校验。如需升级官方组件版本而无需升级软件，可在配置目录放置 <span class="code-chip">kdocs-cli-config.json</span>（需同时给出 version、zipSha256、exeSha256）。</div>
+    </div>`;
+}
+
+function renderWatchPanel() {
+  const w = state.watch || {};
+  const recentHtml = (w.recent && w.recent.length)
+    ? `<ul class="issue-list" style="margin:8px 0 0 18px">${w.recent.slice(0, 5).map((r) => `<li><b>${esc(r.fileName)}</b>（${esc(r.schemeName || '')}）：${esc(r.summary || '')}</li>`).join('')}</ul>`
+    : '';
+  return `
+    <div class="banner ${w.enabled && w.running ? 'success' : 'info'}" style="margin-top:12px">
+      ${icon(w.enabled && w.running ? 'checkCircle' : 'info')}
+      <div class="flex-1">
+        <div>${esc(w.lastMessage || (w.enabled ? '自动导入已开启' : '自动导入未开启'))}${w.lastScanAt ? `（最近检查：${fmtDateTime(w.lastScanAt)}）` : ''}</div>
+        ${w.enabled && w.folder ? `<div class="muted" style="font-size:11.5px;margin-top:3px">成功文件移到「${esc(w.archiveOkDirName || '已归档')}」；异常文件移到「${esc(w.archiveFailDirName || '需处理')}」并附原因说明文件。` : ''}${w.enabled ? ` 已自动归档 ${w.archivedCount || 0} 个，需人工处理 ${w.failedCount || 0} 个。` : ''}</div>
+      </div>
+    </div>
+    ${recentHtml}`;
+}
+
 function renderSettings() {
   const tr = state.testResult;
   const ready = isConnected();
@@ -1088,6 +1192,7 @@ function renderSettings() {
             </div>`}
         ${lastError && !ready ? `<div class="banner warn mt-14">${icon('alert')}<div>${esc(lastError)}</div></div>` : ''}
         ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
+        <div id="cli-panel">${renderCliPanel()}</div>
         <div class="mini-tip mt-14"><strong>说明：</strong>仅支持 WPS 个人账号。若你的浏览器当前登录的是企业账号，授权可能受限，请先在浏览器切换为个人金山文档账号后再点登录。</div>
       </div>
 
@@ -1521,12 +1626,13 @@ async function handleTemplateFile(filePath) {
   wb.errorKind = '';
   renderView();
   try {
-    const preview = await window.api.previewImport({ schemeId: scheme.id, filePath });
+    const preview = await window.api.previewImport({ schemeId: scheme.id, filePath, skipExisting: wb.skipExisting === true });
     wb.preview = preview;
     wb.previewLoading = false;
     renderView();
     scrollToEl('preview-card');
-    if (preview.canWrite) toast(`预览已生成：将写入 ${preview.summary.writeCount} 格，请核对后确认写入。`, 'success');
+    if (preview.canWrite) toast(`预览已生成：将写入 ${preview.summary.writeCount} 格${preview.summary.skipExistingCount ? `（跳过已有值 ${preview.summary.skipExistingCount} 格）` : ''}，请核对后确认写入。`, 'success');
+    else if (preview.cannotReason === 'all_skipped') toast(`已按「只填空白格」规则跳过全部 ${preview.summary.skipExistingCount} 格已有数据，无需写入。`, 'info');
     else toast(`预览完成，但有 ${preview.summary.errorCount} 个问题需要先处理。`, 'error');
   } catch (err) {
     wb.previewLoading = false;
@@ -1612,6 +1718,39 @@ document.addEventListener('change', async (e) => {
     return;
   }
   if (el.dataset.bind) handleBind(el);
+
+  if (change === 'wb-skip-existing') {
+    state.wb.skipExisting = !!el.checked;
+    if (state.wb.preview && state.wb.preview.filePath && isConnected()) {
+      await handleTemplateFile(state.wb.preview.filePath);
+    }
+    return;
+  }
+
+  if (change === 'watch-enabled') {
+    try {
+      const res = await window.api.setWatchConfig({ enabled: !!el.checked });
+      if (res && res.state) applyServerState(res.state);
+      if (res && res.watch) state.watch = res.watch;
+      renderView();
+      toast(el.checked ? '已开启文件夹自动导入：把模板 .xlsx 放入投放目录即可。' : '已关闭文件夹自动导入。', 'success');
+    } catch (err) {
+      toast(err.message || '设置自动导入失败', 'error');
+      renderView();
+    }
+    return;
+  }
+
+  if (change === 'watch-skip-existing') {
+    try {
+      const res = await window.api.setWatchConfig({ skipExisting: !!el.checked });
+      if (res && res.watch) state.watch = res.watch;
+      toast(el.checked ? '自动导入已开启「只填空白格」保护（不覆盖在线已有数据）。' : '注意：自动导入已允许覆盖在线已有数据。', el.checked ? 'success' : 'info');
+    } catch (err) {
+      toast(err.message || '设置失败', 'error');
+    }
+    return;
+  }
 
   if (change === 'auto-check-update') {
     try {
@@ -2244,6 +2383,91 @@ const ACTIONS = {
       else if (st.status === 'error') toast(st.error || '检查更新失败', 'error');
     } catch (err) {
       toast(err.message || '检查更新失败', 'error');
+    }
+  },
+
+  async 'open-latest-release'() {
+    const url = (state.update && state.update.latestReleaseUrl) || 'https://github.com/xudewu/fillhero-wps-autofill/releases/latest';
+    try {
+      await window.api.openExternal(url);
+      toast('已在浏览器打开最新发布页，下载 exe 安装包后覆盖安装即可（配置与登录保留）。', 'info');
+    } catch (err) {
+      toast('浏览器打开失败，可点「复制下载链接」手动打开：' + url, 'info');
+    }
+  },
+
+  async 'copy-download-link'() {
+    const url = (state.update && state.update.latestReleaseUrl) || 'https://github.com/xudewu/fillhero-wps-autofill/releases/latest';
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('下载链接已复制到剪贴板：' + url, 'success');
+    } catch (_) {
+      toast('复制失败，请手动复制：' + url, 'info');
+    }
+  },
+
+  async 'retry-cli-download'() {
+    try {
+      toast('正在检查并下载官方表格组件，请稍候…', 'info');
+      const res = await window.api.retryCliDownload();
+      if (res && res.status) state.cli = res.status;
+      const el = document.getElementById('cli-panel');
+      if (el) el.innerHTML = renderCliPanel();
+      if (res && res.ok) toast('官方组件已就绪并通过校验。', 'success');
+      else toast('组件下载未完成：' + ((res && res.message) || '请检查网络后重试'), 'error');
+    } catch (err) {
+      toast(err.message || '下载失败', 'error');
+    }
+  },
+
+  async 'reload-cli-spec'() {
+    try {
+      const st = await window.api.reloadCliSpec();
+      state.cli = st;
+      const el = document.getElementById('cli-panel');
+      if (el) el.innerHTML = renderCliPanel();
+      toast(st.warning || `已重载组件配置（当前版本 v${st.version}${st.specSource === 'override' ? '，使用自定义配置' : '，使用内置默认'}）。`, st.warning ? 'error' : 'success');
+    } catch (err) {
+      toast(err.message || '重载失败', 'error');
+    }
+  },
+
+  async 'watch-pick-folder'() {
+    try {
+      const res = await window.api.pickWatchFolder();
+      if (res && !res.canceled) {
+        if (res.state) applyServerState(res.state);
+        if (res.watch) state.watch = res.watch;
+        renderView();
+        toast('已选择投放文件夹：可勾选「开启后台自动导入」或点「立即扫描一次」。', 'success');
+      }
+    } catch (err) {
+      toast(err.message || '选择文件夹失败', 'error');
+    }
+  },
+
+  async 'watch-open-folder'() {
+    const folder = state.watch && state.watch.folder;
+    if (!folder) return;
+    try {
+      await window.api.openPath(folder);
+    } catch (err) {
+      toast(err.message || '打开文件夹失败', 'error');
+    }
+  },
+
+  async 'watch-scan-now'() {
+    try {
+      const res = await window.api.scanWatchNow();
+      if (res && res.state) applyServerState(res.state);
+      if (res && res.watch) state.watch = res.watch;
+      const el = document.getElementById('watch-panel');
+      if (el) el.innerHTML = renderWatchPanel();
+      const r = res && res.result;
+      if (r && r.paused) toast('尚未登录金山文档，模板已保留在文件夹中，登录后会自动处理。', 'info');
+      else if (r) toast(`扫描完成：成功归档 ${r.archived || 0} 个，需处理 ${r.failed || 0} 个。`, r.failed ? 'info' : 'success');
+    } catch (err) {
+      toast(err.message || '扫描失败', 'error');
     }
   },
 

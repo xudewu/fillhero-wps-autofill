@@ -18,6 +18,35 @@ contextBridge.exposeInMainWorld('api', {
   getState: () => call('app:getState'),
 
   saveSettings: (payload) => call('settings:save', payload),
+  getCliStatus: () => call('cli:getStatus'),
+  reloadCliSpec: () => call('cli:reloadSpec'),
+  retryCliDownload: () => call('cli:retryDownload'),
+  onCliStatus: (cb) => {
+    const listener = (_event, st) => {
+      try {
+        cb(st);
+      } catch (_) {
+        /* ignore */
+      }
+    };
+    ipcRenderer.on('cli:status', listener);
+    return () => ipcRenderer.removeListener('cli:status', listener);
+  },
+  getWatchStatus: () => call('folderwatch:getState'),
+  pickWatchFolder: () => call('folderwatch:pickFolder'),
+  setWatchConfig: (payload) => call('folderwatch:setConfig', payload),
+  scanWatchNow: () => call('folderwatch:scanNow'),
+  onWatchStatus: (cb) => {
+    const listener = (_event, st) => {
+      try {
+        cb(st);
+      } catch (_) {
+        /* ignore */
+      }
+    };
+    ipcRenderer.on('watch:status', listener);
+    return () => ipcRenderer.removeListener('watch:status', listener);
+  },
   testConnection: () => call('auth:test'),
 
   getLoginState: () => call('login:getState'),

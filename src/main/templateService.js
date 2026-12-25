@@ -364,6 +364,28 @@ async function parseTemplateFile(filePath, { defaultYear } = {}) {
   return { entries, issues, skipped, skippedBlank: skipped.length, totalRows };
 }
 
+/** 读取模板「填写说明」里记录的方案名称、在线链接等工作簿元信息（用于自动识别模板属于哪个方案） */
+async function readTemplateMeta(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return {};
+  try {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(filePath);
+    const gs = wb.getWorksheet(GUIDE_SHEET);
+    if (!gs) return {};
+    const meta = {};
+    for (let r = 1; r <= Math.min(gs.rowCount || 20, 40); r++) {
+      const k = String(plainValue(gs.getCell(`A${r}`).value) || '').trim();
+      const v = plainValue(gs.getCell(`B${r}`).value);
+      if (k === '方案名称' || k === '在线表格' || k === '工作表') {
+        meta[k] = v === undefined || v === null ? '' : String(v).trim();
+      }
+    }
+    return meta;
+  } catch (_) {
+    return {};
+  }
+}
+
 /* ============================================================
  * 方案解析（读取在线表格结构）
  * ============================================================ */
@@ -606,7 +628,7 @@ class FillService {
     return map;
   }
 
-  async previewImport({ schemeId, filePath }) {
+  async previewImport({ schemeId, filePath, skipExisting = false }) {
     const scheme = this.store.getScheme(schemeId);
     if (!scheme) throw makeError('scheme', '找不到这个填表方案，请重新选择。');
     const enabledRows = (scheme.rows || []).filter((r) => r.enabled !== false);
@@ -643,15 +665,22 @@ class FillService {
     const currentMap = cells.length ? await this._readCellMap(online.fileId, online.sheet.sheetId, cells) : new Map();
     let overwriteCount = 0;
     let sameCount = 0;
+    let skipExistingCount = 0;
     for (const c of cells) {
       const cur = currentMap.get(c.cellRef) || '';
       c.currentValue = cur;
       const same = cur !== '' && valuesEqual(c.value, cur, c.type);
       c.same = same;
-      c.overwrite = cur.trim() !== '' && !same;
+      // 「只填空白格」模式：在线单元格只要已有内容（无论是否相同），一律跳过不写入
+      c.skippedExisting = !!(skipExisting && cur.trim() !== '');
+      c.overwrite = !c.skippedExisting && cur.trim() !== '' && !same;
+      if (c.skippedExisting) skipExistingCount++;
       if (c.overwrite) overwriteCount++;
-      if (same) sameCount++;
+      if (c.same && !c.skippedExisting) sameCount++;
     }
+    const writeCells = cells.filter((c) => !c.skippedExisting);
+    const canWrite = dedupedIssues.length === 0 && writeCells.length > 0;
+    const cannotReason = dedupedIssues.length ? 'issues' : writeCells.length ? '' : (skipExistingCount > 0 && cells.length > 0 ? 'all_skipped' : 'no_data');
 
     // 行标签核对（仅提示，不阻止写入）
     const labelWarnings = [];
@@ -690,11 +719,14 @@ class FillService {
       schemeName: scheme.name,
       fileName: path.basename(filePath),
       filePath,
+      skipExisting: !!skipExisting,
+      cannotReason,
       summary: {
         totalRows: parsed.totalRows,
-        writeCount: cells.length,
+        writeCount: writeCells.length,
         overwriteCount,
         sameCount,
+        skipExistingCount,
         blankCount: parsed.skippedBlank,
         errorCount: dedupedIssues.length,
         uniqueDates: dateMappings.length,
@@ -711,19 +743,22 @@ class FillService {
         dateColumns: online.dateColumns,
         headerSample: online.headerSample,
       },
-      canWrite: dedupedIssues.length === 0 && cells.length > 0,
+      canWrite,
       createdAt: Date.now(),
     };
 
-    // 缓存预览计划，限制数量
+    // 缓存预览计划，限制数量（只缓存实际需要写入的单元格）
     this.previewCache.set(previewId, {
       scheme,
       fileId: online.fileId,
       sheetId: online.sheet.sheetId,
       sheetName: online.sheet.name,
       linkUrl: scheme.linkUrl,
-      cells: cells.map((c) => ({ ...c })),
-      canWrite: preview.canWrite,
+      skipExisting: !!skipExisting,
+      skippedExistingCount: skipExistingCount,
+      cells: writeCells.map((c) => ({ ...c })),
+      canWrite,
+      cannotReason,
       createdAt: Date.now(),
     });
     while (this.previewCache.size > 8) {
@@ -736,7 +771,12 @@ class FillService {
   async executeImport({ previewId }) {
     const plan = this.previewCache.get(previewId);
     if (!plan) throw makeError('preview', '预览已失效，请重新导入模板文件。');
-    if (!plan.canWrite) throw makeError('preview', '预览中仍有错误，请先修正模板并重新导入，暂时不能写入。');
+    if (!plan.canWrite) {
+      if (plan.cannotReason === 'all_skipped') {
+        throw makeError('preview', '没有需要写入的单元格：在线表对应位置均已有数据，已全部按「只填空白格」规则安全跳过。');
+      }
+      throw makeError('preview', '预览中仍有错误，请先修正模板并重新导入，暂时不能写入。');
+    }
     const start = Date.now();
     const cells = plan.cells;
     if (typeof this.wps.setLink === 'function') this.wps.setLink(plan.linkUrl || '');
@@ -848,7 +888,7 @@ class FillService {
       status,
       schemeId: plan.scheme.id,
       schemeName: plan.scheme.name,
-      summary: `写入 ${written}/${total} 格，校验通过 ${verified} 格${mismatches.length ? `，${mismatches.length} 格回读不一致` : ''}`,
+      summary: `写入 ${written}/${total} 格，校验通过 ${verified} 格${mismatches.length ? `，${mismatches.length} 格回读不一致` : ''}${plan.skippedExistingCount ? `（只填空白：跳过已有值 ${plan.skippedExistingCount} 格）` : ''}`,
       detail: failed.length ? failed[0].reason : mismatches.length ? `${mismatches[0].cellRef} 期望 ${mismatches[0].expected}，实际 ${mismatches[0].actual}` : `工作表「${plan.sheetName}」`,
       count: total,
       verified,
@@ -891,6 +931,7 @@ module.exports = {
   analyzeScheme,
   generateTemplateFile,
   parseTemplateFile,
+  readTemplateMeta,
   buildTemplateFileName,
   safeFileName,
   sheetBounds,

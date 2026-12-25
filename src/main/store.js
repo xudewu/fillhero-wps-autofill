@@ -9,6 +9,9 @@ const DEFAULT_SETTINGS = {
   apiBase: 'https://www.kdocs.cn',
   autoCheckUpdates: true,
   endpoints: null,
+  watchFolder: '',
+  watchEnabled: false,
+  watchSkipExisting: true,
 };
 
 function createCipher(safeStorage) {
@@ -58,11 +61,7 @@ class Store {
     const now = Date.now();
     return {
       version: 1,
-      settings: {
-        apiBase: DEFAULT_SETTINGS.apiBase,
-        autoCheckUpdates: true,
-        endpoints: null,
-      },
+      settings: { ...DEFAULT_SETTINGS },
       auth: {
         loggedIn: false,
         loggedInAt: 0,
@@ -87,6 +86,9 @@ class Store {
           apiBase: DEFAULT_SETTINGS.apiBase,
           autoCheckUpdates: rawS.autoCheckUpdates !== false,
           endpoints: null,
+          watchFolder: typeof rawS.watchFolder === 'string' ? rawS.watchFolder.trim() : '',
+          watchEnabled: rawS.watchEnabled === true,
+          watchSkipExisting: rawS.watchSkipExisting !== false,
         };
         this.data = {
           ...def,
@@ -130,6 +132,9 @@ class Store {
       apiBase: s.apiBase || DEFAULT_SETTINGS.apiBase,
       autoCheckUpdates: s.autoCheckUpdates !== false,
       hasCustomEndpoints: !!(s.endpoints && typeof s.endpoints === 'object'),
+      watchFolder: typeof s.watchFolder === 'string' ? s.watchFolder : '',
+      watchEnabled: s.watchEnabled === true,
+      watchSkipExisting: s.watchSkipExisting !== false,
     };
   }
 
@@ -139,12 +144,18 @@ class Store {
       apiBase: (s.apiBase || DEFAULT_SETTINGS.apiBase).trim().replace(/\/+$/, ''),
       autoCheckUpdates: s.autoCheckUpdates !== false,
       endpoints: s.endpoints && typeof s.endpoints === 'object' ? s.endpoints : null,
+      watchFolder: typeof s.watchFolder === 'string' ? s.watchFolder : '',
+      watchEnabled: s.watchEnabled === true,
+      watchSkipExisting: s.watchSkipExisting !== false,
     };
   }
 
   updateSettings(patch = {}) {
     const s = this.data.settings;
     if (typeof patch.autoCheckUpdates === 'boolean') s.autoCheckUpdates = patch.autoCheckUpdates;
+    if (typeof patch.watchFolder === 'string') s.watchFolder = patch.watchFolder.trim();
+    if (typeof patch.watchEnabled === 'boolean') s.watchEnabled = patch.watchEnabled;
+    if (typeof patch.watchSkipExisting === 'boolean') s.watchSkipExisting = patch.watchSkipExisting;
     s.apiBase = DEFAULT_SETTINGS.apiBase;
     s.endpoints = null;
     this.save();

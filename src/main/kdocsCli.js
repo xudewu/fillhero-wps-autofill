@@ -19,6 +19,51 @@ const CLI_ZIP_URL = `https://wpsai.wpscdn.cn/skillhub/pro/v${CLI_VERSION}/releas
 const CLI_ZIP_SHA256 = '0783d76d2e617c9dacb27fb2ba4d2774c032ea9c068d92cc196e44f4f0476b2b';
 const CLI_EXE_SHA256 = '4a00fb17e2f27a6541858f77e3befbed8c76dbc11a4a994914b6ccec5e6b09a2';
 
+const DEFAULT_CLI_SPEC = {
+  version: CLI_VERSION,
+  zipUrl: CLI_ZIP_URL,
+  zipSha256: CLI_ZIP_SHA256,
+  exeSha256: CLI_EXE_SHA256,
+};
+
+/**
+ * 读取可选的外部 CLI 版本配置文件（用于官方升级组件版本而无需改代码重发软件）。
+ * 路径优先级：环境变量 FILLHERO_KDOCS_CLI_SPEC 指向的 JSON > <userDataDir>/kdocs-cli-config.json。
+ * 安全约束：自定义版本必须显式提供 64 位 zipSha256 与 exeSha256 且 zipUrl 为 https；
+ * 缺哈希或格式非法一律回退内置默认版本，并在状态中给出警告说明，绝不下载未校验的二进制。
+ */
+function loadCliSpec(userDataDir, env = process.env) {
+  const configFile = (env.FILLHERO_KDOCS_CLI_SPEC && String(env.FILLHERO_KDOCS_CLI_SPEC).trim())
+    || (userDataDir ? path.join(userDataDir, 'kdocs-cli-config.json') : '');
+  if (!configFile || !fs.existsSync(configFile)) {
+    return { spec: { ...DEFAULT_CLI_SPEC }, source: 'default', configFile: configFile || '', warning: '' };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    const version = String(raw.version || '').trim();
+    const zipUrl = String(raw.zipUrl || '').trim() || `https://wpsai.wpscdn.cn/skillhub/pro/v${version}/releases/kdocs-cli-${version}-windows-amd64.zip`;
+    const zipSha256 = String(raw.zipSha256 || '').trim().toLowerCase();
+    const exeSha256 = String(raw.exeSha256 || '').trim().toLowerCase();
+    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+      throw new Error('version 必须是形如 2.10.4 的版本号');
+    }
+    if (!/^https:\/\//i.test(zipUrl)) {
+      throw new Error('zipUrl 必须是 https 地址');
+    }
+    if (!/^[0-9a-f]{64}$/.test(zipSha256) || !/^[0-9a-f]{64}$/.test(exeSha256)) {
+      throw new Error('自定义组件版本必须同时提供有效的 zipSha256 和 exeSha256（64 位十六进制），缺失或不正确已回退内置安全版本');
+    }
+    return { spec: { version, zipUrl, zipSha256, exeSha256 }, source: 'override', configFile, warning: '' };
+  } catch (err) {
+    return {
+      spec: { ...DEFAULT_CLI_SPEC },
+      source: 'default',
+      configFile,
+      warning: `组件配置文件 ${path.basename(configFile)} 未生效（${err.message || err}），已使用内置默认 v${CLI_VERSION}。`,
+    };
+  }
+}
+
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -130,21 +175,96 @@ function mapCliError({ code, message, stderrText, stdoutText, isTimeout, exitCod
 }
 
 class KdocsCliBridge {
-  constructor({ userDataDir, fetchImpl, execFileImpl, spawnImpl, resourcesPath, appDir } = {}) {
+  constructor({ userDataDir, fetchImpl, execFileImpl, spawnImpl, resourcesPath, appDir, cliSpecConfig } = {}) {
     this.userDataDir = userDataDir;
     this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
     this._execFile = execFileImpl || execFile;
     this._spawn = spawnImpl || spawn;
     this.resourcesPath = resourcesPath || process.resourcesPath || '';
     this.appDir = appDir || path.resolve(__dirname, '..', '..');
+    const loaded = cliSpecConfig ? { spec: { ...cliSpecConfig }, source: 'override', configFile: '', warning: '' } : loadCliSpec(userDataDir);
+    this._cliSpec = loaded.spec;
+    this._cliSpecSource = loaded.source;
+    this._cliConfigFile = loaded.configFile;
+    this._cliSpecWarning = loaded.warning;
     this._cliPath = null;
+    this._cliProbeCache = { time: 0, path: null };
     this._downloadPromise = null;
+    this._cliProgress = { downloading: false, percent: 0, received: 0, total: 0, error: '' };
+    this._cliListener = null;
     this._authStatusCache = { time: 0, value: null };
 
     // 登录状态（推送给渲染层展示）
     this._loginProc = null;
     this._authInfo = { loggingIn: false, authUrl: '', loginUrl: '', lastError: '', startedAt: 0 };
     this._authListener = null;
+  }
+
+  setCliListener(fn) {
+    this._cliListener = fn;
+  }
+
+  _emitCli(patch = {}) {
+    this._cliProgress = { ...this._cliProgress, ...patch };
+    if (this._cliListener) {
+      try {
+        this._cliListener(this.getCliStatus());
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  }
+
+  reloadCliSpec() {
+    const loaded = loadCliSpec(this.userDataDir);
+    const changed = loaded.spec.exeSha256 !== this._cliSpec.exeSha256 || loaded.spec.version !== this._cliSpec.version;
+    this._cliSpec = loaded.spec;
+    this._cliSpecSource = loaded.source;
+    this._cliConfigFile = loaded.configFile;
+    this._cliSpecWarning = loaded.warning;
+    if (changed) {
+      this._cliPath = null;
+      this._cliProbeCache = { time: 0, path: null };
+    }
+    return this.getCliStatus();
+  }
+
+  getCliStatus() {
+    const probedPath = this._probeLocalBinary();
+    return {
+      version: this._cliSpec.version,
+      defaultVersion: DEFAULT_CLI_SPEC.version,
+      specSource: this._cliSpecSource,
+      configFile: this._cliConfigFile,
+      warning: this._cliSpecWarning,
+      installed: !!probedPath,
+      binaryPath: probedPath || this._cliPath || '',
+      downloading: !!this._cliProgress.downloading,
+      percent: Number(this._cliProgress.percent) || 0,
+      received: Number(this._cliProgress.received) || 0,
+      total: Number(this._cliProgress.total) || 0,
+      error: this._cliProgress.error || '',
+    };
+  }
+
+  _probeLocalBinary() {
+    const now = Date.now();
+    if (this._cliPath && fs.existsSync(this._cliPath)) return this._cliPath;
+    if (now - this._cliProbeCache.time < 3000) return this._cliProbeCache.path;
+    let found = null;
+    for (const p of this._candidatePaths()) {
+      try {
+        if (!p || !fs.existsSync(p)) continue;
+        if (sha256Hex(fs.readFileSync(p)) === this._cliSpec.exeSha256) {
+          found = p;
+          break;
+        }
+      } catch (_) {
+        /* next */
+      }
+    }
+    this._cliProbeCache = { time: now, path: found };
+    return found;
   }
 
   setAuthListener(fn) {
@@ -171,16 +291,24 @@ class KdocsCliBridge {
     if (process.env.FILLHERO_KDOCS_CLI) list.push(process.env.FILLHERO_KDOCS_CLI);
     if (this.resourcesPath) list.push(path.join(this.resourcesPath, 'kdocs-cli', 'kdocs-cli.exe'));
     list.push(path.join(this.appDir, 'vendor', 'kdocs-cli', 'kdocs-cli.exe'));
-    if (this.userDataDir) list.push(path.join(this.userDataDir, 'bin', 'kdocs-cli.exe'));
+    if (this.userDataDir) {
+      list.push(path.join(this.userDataDir, 'bin', `kdocs-cli-${this._cliSpec.version}.exe`));
+      list.push(path.join(this.userDataDir, 'bin', 'kdocs-cli.exe'));
+    }
     return list;
   }
 
-  async ensureBinary() {
+  async ensureBinary({ force = false } = {}) {
+    if (force) this._cliPath = null;
     for (const p of this._candidatePaths()) {
       try {
         if (!p || !fs.existsSync(p)) continue;
-        if (sha256Hex(fs.readFileSync(p)) === CLI_EXE_SHA256) {
+        if (sha256Hex(fs.readFileSync(p)) === this._cliSpec.exeSha256) {
           this._cliPath = p;
+          this._cliProbeCache = { time: Date.now(), path: p };
+          if (this._cliProgress.error || this._cliProgress.percent !== 100) {
+            this._emitCli({ downloading: false, error: '', percent: 100 });
+          }
           return p;
         }
       } catch (_) {
@@ -198,39 +326,112 @@ class KdocsCliBridge {
     return this._downloadPromise;
   }
 
+  async retryDownload() {
+    this._emitCli({ error: '' });
+    try {
+      const p = await this.ensureBinary({ force: true });
+      return { ok: true, path: p, status: this.getCliStatus() };
+    } catch (err) {
+      return { ok: false, message: (err && err.message) || String(err), status: this.getCliStatus() };
+    }
+  }
+
+  async _fetchZipBuffer(url) {
+    const spec = this._cliSpec;
+    const controller = new AbortController();
+    let stallTimer = null;
+    const bumpStall = (ms = 60000) => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => controller.abort(new Error('下载停滞超时（60 秒无数据）')), ms);
+      if (stallTimer && typeof stallTimer.unref === 'function') stallTimer.unref();
+    };
+    bumpStall(30000); // 初始连接与首字节最多等 30s，之后每个数据块续期 60s
+
+    const totalExpected = () => Number(this._cliProgress.total) || 0;
+    try {
+      let res;
+      try {
+        res = await this.fetchImpl(url, { signal: controller.signal });
+      } catch (err) {
+        throw makeError('network', `下载金山文档官方组件（v${spec.version}，约 4MB）失败：当前网络连接失败，请检查网络后点击「重试下载组件」。`, {
+          detail: String(err && err.message ? err.message : err),
+        });
+      }
+      if (!res || !res.ok) {
+        throw makeError('network', `下载金山文档官方组件失败（HTTP ${res ? res.status : '无响应'}），请稍后点击「重试下载组件」。`);
+      }
+      const contentLength = Number(res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : 0) || 0;
+      let received = 0;
+      const chunks = [];
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        let lastEmit = Date.now();
+        for (;;) {
+          bumpStall(60000);
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.from(value);
+          chunks.push(buf);
+          received += buf.length;
+          const now = Date.now();
+          if (now - lastEmit >= 150 || (contentLength && received === contentLength)) {
+            lastEmit = now;
+            this._emitCli({
+              percent: contentLength ? Math.min(99, Math.round((received / contentLength) * 100)) : 0,
+              received,
+              total: contentLength,
+            });
+          }
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        chunks.push(buf);
+        received = buf.length;
+      }
+      return Buffer.concat(chunks, received);
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+    }
+  }
+
   async _downloadAndInstall() {
-    let res;
-    try {
-      res = await this.fetchImpl(CLI_ZIP_URL, { signal: AbortSignal.timeout(120000) });
-    } catch (err) {
-      throw makeError('network', '首次运行需要下载金山文档官方组件（约 4MB），当前网络连接失败，请检查网络后重试。', {
-        detail: String(err && err.message ? err.message : err),
-      });
-    }
-    if (!res || !res.ok) {
-      throw makeError('network', `下载金山文档官方组件失败（HTTP ${res ? res.status : '无响应'}），请稍后重试。`);
-    }
-    const zipBuf = Buffer.from(await res.arrayBuffer());
-    if (sha256Hex(zipBuf) !== CLI_ZIP_SHA256) {
-      throw makeError('api', '官方组件压缩包校验未通过，为确保安全已中止使用，请稍后重试。');
-    }
-    let exeBuf;
-    try {
-      exeBuf = extractExeFromZip(zipBuf);
-    } catch (err) {
-      throw makeError('api', `解压官方组件失败：${err.message}`);
-    }
-    if (sha256Hex(exeBuf) !== CLI_EXE_SHA256) {
-      throw makeError('api', '官方组件程序校验未通过，已中止使用。');
-    }
+    const spec = this._cliSpec;
+    this._emitCli({ downloading: true, percent: 0, received: 0, total: 0, error: '' });
     const targetDir = path.join(this.userDataDir, 'bin');
-    fs.mkdirSync(targetDir, { recursive: true });
-    const target = path.join(targetDir, 'kdocs-cli.exe');
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, exeBuf);
-    fs.renameSync(tmp, target);
-    this._cliPath = target;
-    return target;
+    const target = path.join(targetDir, `kdocs-cli-${spec.version}.exe`);
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      const zipBuf = await this._fetchZipBuffer(spec.zipUrl);
+      this._emitCli({ percent: 100, received: zipBuf.length, total: zipBuf.length });
+      if (sha256Hex(zipBuf) !== spec.zipSha256) {
+        throw makeError('api', '官方组件压缩包 SHA256 校验未通过，为确保安全已中止使用，请点击「重试下载组件」重新下载。');
+      }
+      let exeBuf;
+      try {
+        exeBuf = extractExeFromZip(zipBuf);
+      } catch (err) {
+        throw makeError('api', `解压官方组件失败：${err.message}`);
+      }
+      if (sha256Hex(exeBuf) !== spec.exeSha256) {
+        throw makeError('api', '官方组件程序 SHA256 校验未通过，已中止使用。');
+      }
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(tmp, exeBuf);
+      fs.renameSync(tmp, target);
+      this._cliPath = target;
+      this._cliProbeCache = { time: Date.now(), path: target };
+      this._emitCli({ downloading: false, error: '', percent: 100 });
+      return target;
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch (_) {
+        /* ignore */
+      }
+      const msg = (err && err.message) || String(err);
+      this._emitCli({ downloading: false, error: msg });
+      throw err;
+    }
   }
 
   _execCli(args, { input, timeoutMs = 45000 } = {}) {
@@ -490,6 +691,8 @@ module.exports = {
   CLI_ZIP_URL,
   CLI_ZIP_SHA256,
   CLI_EXE_SHA256,
+  DEFAULT_CLI_SPEC,
+  loadCliSpec,
   extractExeFromZip,
   buildDirectLoginUrl,
   mapCliError,

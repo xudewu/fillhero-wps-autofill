@@ -8,6 +8,7 @@ const { WpsClient, makeError } = require('./wps');
 const { KdocsCliBridge } = require('./kdocsCli');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
+const { FolderWatchService } = require('./folderWatcher');
 const { autoUpdater } = require('electron-updater');
 
 const APP_ID = 'com.fillhero.wpsautofill';
@@ -21,6 +22,7 @@ let authState = { loggedIn: false, loggingIn: false, authUrl: '', loginUrl: '', 
 let wps = null;
 let fillService = null;
 let updater = null;
+let folderWatcher = null;
 
 function logError(scope, err) {
   try {
@@ -128,6 +130,8 @@ function getPublicState() {
       configured: authState.loggedIn,
     },
     update: updater ? updater.getState() : null,
+    cli: kdocsBridge ? kdocsBridge.getCliStatus() : null,
+    watch: folderWatcher ? folderWatcher.getStatus() : null,
     app: {
       version: app.getVersion(),
       userDataDir: app.getPath('userData'),
@@ -147,6 +151,13 @@ function registerIpc() {
     if (typeof payload.autoCheckUpdates === 'boolean') patch.autoCheckUpdates = payload.autoCheckUpdates;
     store.updateSettings(patch);
     return getPublicState();
+  });
+
+  handle('cli:getStatus', async () => (kdocsBridge ? kdocsBridge.getCliStatus() : null));
+  handle('cli:reloadSpec', async () => (kdocsBridge ? kdocsBridge.reloadCliSpec() : null));
+  handle('cli:retryDownload', async () => {
+    if (!kdocsBridge) throw makeError('config', '登录组件模块尚未就绪，请稍后重试。');
+    return kdocsBridge.retryDownload();
   });
 
   /* ---------------- 个人金山文档官方授权登录 ---------------- */
@@ -273,12 +284,50 @@ function registerIpc() {
   handle('template:previewImport', async (payload) => {
     if (!payload.filePath) throw makeError('template', '请先选择填好的模板文件。');
     if (!fs.existsSync(payload.filePath)) throw makeError('template', '找不到这个文件，可能已被移动或删除，请重新选择。');
-    return fillService.previewImport({ schemeId: payload.schemeId, filePath: payload.filePath });
+    return fillService.previewImport({ schemeId: payload.schemeId, filePath: payload.filePath, skipExisting: payload.skipExisting === true });
   });
 
   handle('template:executeImport', async (payload) => {
     if (!payload.previewId) throw makeError('preview', '缺少预览编号，请重新导入模板。');
     return fillService.executeImport({ previewId: payload.previewId });
+  });
+
+  /* ---------------- 文件夹自动导入 ---------------- */
+
+  handle('folderwatch:getState', async () => (folderWatcher ? folderWatcher.getStatus() : null));
+
+  handle('folderwatch:pickFolder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择自动导入的投放文件夹',
+      buttonLabel: '选择此文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths || !result.filePaths[0]) return { canceled: true };
+    store.updateSettings({ watchFolder: result.filePaths[0] });
+    if (folderWatcher) folderWatcher.syncFromSettings();
+    return { canceled: false, folder: result.filePaths[0], watch: folderWatcher.getStatus(), state: getPublicState() };
+  });
+
+  handle('folderwatch:setConfig', async (payload) => {
+    const patch = {};
+    if (typeof payload.folder === 'string') patch.watchFolder = payload.folder.trim();
+    if (typeof payload.enabled === 'boolean') patch.watchEnabled = payload.enabled;
+    if (typeof payload.skipExisting === 'boolean') patch.watchSkipExisting = payload.skipExisting;
+    const nextFolder = patch.watchFolder !== undefined ? patch.watchFolder : store.getSettingsInternal().watchFolder;
+    if (patch.watchEnabled === true) {
+      if (!nextFolder || !fs.existsSync(nextFolder) || !fs.statSync(nextFolder).isDirectory()) {
+        throw makeError('config', '请先选择一个有效的投放文件夹，再开启自动导入。');
+      }
+    }
+    store.updateSettings(patch);
+    if (folderWatcher) folderWatcher.syncFromSettings();
+    return { watch: folderWatcher.getStatus(), state: getPublicState() };
+  });
+
+  handle('folderwatch:scanNow', async () => {
+    if (!folderWatcher) throw makeError('config', '自动导入模块尚未就绪，请稍后重试。');
+    const result = await folderWatcher.scanNow();
+    return { result, watch: folderWatcher.getStatus(), state: getPublicState() };
   });
 
   handle('history:clear', async () => {
@@ -489,6 +538,18 @@ function bootstrap() {
     cliBridge: kdocsBridge,
   });
   fillService = new FillService({ wps, store });
+  folderWatcher = new FolderWatchService({
+    store,
+    fillService,
+    isLoggedIn: () => !!authState.loggedIn,
+    intervalMs: Number(process.env.FILLHERO_WATCH_INTERVAL_MS) || 15000,
+    onStatus: (st) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('watch:status', st);
+    },
+  });
+  kdocsBridge.setCliListener((st) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cli:status', st);
+  });
   updater = new UpdateManager({
     app,
     store,
@@ -501,6 +562,7 @@ function bootstrap() {
   registerIpc();
   createWindow();
   updater.init();
+  folderWatcher.syncFromSettings();
   // 启动时后台读取一次官方密钥链中的登录状态
   kdocsBridge
     .getAuthStatus({ verify: false, force: true })
@@ -513,6 +575,7 @@ function bootstrap() {
 
   app.on('before-quit', () => {
     if (kdocsBridge) kdocsBridge.cancelLogin();
+    if (folderWatcher) folderWatcher.stop();
   });
 }
 
