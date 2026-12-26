@@ -5,9 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const { Store, createCipher } = require('./store');
 const { WpsClient, makeError } = require('./wps');
-const { KdocsCliBridge } = require('./kdocsCli');
+const { KdocsCliBridge, pickEmbeddedLoginUrl } = require('./kdocsCli');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
+const FD = require('./fastDownload');
 const { FolderWatchService } = require('./folderWatcher');
 const { autoUpdater } = require('electron-updater');
 
@@ -45,6 +46,17 @@ function logUpdate(message) {
   }
 }
 
+function launchInstaller(filePath) {
+  try {
+    const child = require('child_process').spawn(filePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+    child.unref();
+    setTimeout(() => app.quit(), 300);
+  } catch (err) {
+    logError('launch-installer', err);
+    throw err;
+  }
+}
+
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, payload) => {
     try {
@@ -70,6 +82,7 @@ function authStatePublic() {
     loggingIn: !!authState.loggingIn,
     lastError: authState.lastError || '',
     hasAuthUrl: !!(authState.loginUrl || authState.authUrl),
+    embeddedOpen: !!(authWindow && !authWindow.isDestroyed()),
   };
 }
 
@@ -79,17 +92,19 @@ function broadcastAuthState() {
   }
 }
 
-function openAuthWindow(url) {
+function openAuthWindow(url, fallbackUrl) {
+  if (!url) return;
   if (authWindow && !authWindow.isDestroyed()) {
     authWindow.loadURL(url).catch(() => {});
     authWindow.focus();
+    broadcastAuthState();
     return;
   }
   authWindow = new BrowserWindow({
     parent: mainWindow || undefined,
     width: 1060,
     height: 800,
-    title: '金山文档授权 · 个人账号登录',
+    title: '金山文档 · 扫码 / 登录授权',
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',
     webPreferences: {
@@ -106,10 +121,22 @@ function openAuthWindow(url) {
   authWindow.webContents.on('will-navigate', (event, target) => {
     if (!/^https?:\/\//i.test(target)) event.preventDefault();
   });
+  // 内置窗口加载失败（网络/证书受限）时降级到系统浏览器，保证授权不中断
+  let degraded = false;
+  authWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || degraded || errorCode === -3) return; // -3 = ERR_ABORTED，主动跳转/关闭导致
+    degraded = true;
+    logError('auth-window-fail', new Error(`code=${errorCode} ${errorDescription} url=${validatedURL}`));
+    const alt = fallbackUrl || url;
+    shell.openExternal(alt).catch((err) => logError('auth-window-fallback', err));
+    if (authWindow && !authWindow.isDestroyed()) authWindow.close();
+  });
   authWindow.on('closed', () => {
     authWindow = null;
+    broadcastAuthState();
   });
   authWindow.loadURL(url).catch((err) => logError('auth-window', err));
+  broadcastAuthState();
 }
 
 function closeAuthWindow() {
@@ -172,9 +199,9 @@ function registerIpc() {
     await kdocsBridge.startLogin({ timeoutMs: 300000 });
     authState = { ...authState, ...kdocsBridge.getAuthState(), loggingIn: true, lastError: '' };
     broadcastAuthState();
-    // 直达最终 WPS 登录回调地址：浏览器已有个人 WPS 登录态时无需点击即可自动完成授权
-    const target = authState.loginUrl || authState.authUrl;
-    if (target) shell.openExternal(target).catch((err) => logError('login-openExternal', err));
+    // 点一次即直达内置授权窗口显示 WPS 扫码/登录界面；窗口加载失败时降级到系统浏览器打开官方引导页
+    const target = pickEmbeddedLoginUrl(authState);
+    if (target) openAuthWindow(target, authState.authUrl || target);
     return { ...authStatePublic(), state: getPublicState() };
   });
 
@@ -193,8 +220,9 @@ function registerIpc() {
   });
 
   handle('login:openEmbedded', async () => {
-    if (!authState.authUrl) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
-    openAuthWindow(authState.authUrl);
+    const target = pickEmbeddedLoginUrl(authState);
+    if (!target) throw makeError('config', '授权链接还没生成，请稍等片刻再点。');
+    openAuthWindow(target, authState.authUrl || target);
     return true;
   });
 
@@ -271,9 +299,13 @@ function registerIpc() {
 
   handle('template:pickFile', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择填好的模板',
-      buttonLabel: '导入模板',
-      filters: [{ name: 'Excel 工作簿 (*.xlsx)', extensions: ['xlsx'] }],
+      title: '选择填报模板或 Excel / CSV 数据源',
+      buttonLabel: '导入数据',
+      filters: [
+        { name: '表格数据 (*.xlsx;*.csv;*.tsv)', extensions: ['xlsx', 'csv', 'tsv'] },
+        { name: 'Excel 工作簿 (*.xlsx)', extensions: ['xlsx'] },
+        { name: 'CSV 文本 (*.csv;*.tsv)', extensions: ['csv', 'tsv'] },
+      ],
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths || !result.filePaths[0]) return { canceled: true };
@@ -361,6 +393,15 @@ function registerIpc() {
     if (updater) updater.scheduleAutoCheck();
     return { update: updater ? updater.getState() : null, state: getPublicState() };
   });
+
+  handle('update:setNet', async (payload) => {
+    const net = (payload && (payload.net || payload)) || {};
+    if (updater) updater.setNetConfig(net);
+    else store.updateSettings({ updateNet: net });
+    return { update: updater ? updater.getState() : null, state: getPublicState() };
+  });
+
+  handle('update:probeSources', async () => (updater ? updater.probeSources() : null));
 
   handle('shell:openExternal', async (payload) => {
     const url = String(payload.url || '');
@@ -555,6 +596,10 @@ function bootstrap() {
     store,
     autoUpdater: app.isPackaged ? autoUpdater : null,
     log: logUpdate,
+    downloadDir: userDataDir,
+    fastDownloadImpl: FD.downloadAsset,
+    fastFetchImpl: FD.fetchLatestRelease,
+    installRunner: launchInstaller,
     onStatus: (st) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:status', st);
     },

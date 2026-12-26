@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('api', {
   downloadUpdate: () => call('update:download'),
   installUpdate: () => call('update:install'),
   setAutoCheckUpdates: (enabled) => call('update:setAutoCheck', { enabled: !!enabled }),
+  setUpdateNet: (net) => call('update:setNet', { net }),
+  probeUpdateSources: () => call('update:probeSources'),
   onUpdateStatus: (cb) => {
     const listener = (_event, st) => {
       try {

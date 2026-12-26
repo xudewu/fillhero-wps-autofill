@@ -164,6 +164,12 @@ const state = {
   },
   cli: null,
   watch: null,
+  update: null,
+  updateNetOpen: false,
+  updateNetDraft: null,
+  updateProbe: null,
+  updateProbeLoading: false,
+  updateNetSaving: false,
 
   settingsDraft: { apiBase: 'https://www.kdocs.cn' },
   settingsDirty: false,
@@ -229,7 +235,10 @@ function applyServerState(s) {
   state.auth = s.auth || state.auth;
   state.schemes = Array.isArray(s.schemes) ? s.schemes : [];
   state.history = Array.isArray(s.history) ? s.history : [];
-  if (s.update) state.update = s.update;
+  if (s.update) {
+    state.update = s.update;
+    if (s.update.net && !state.updateNetDraft) state.updateNetDraft = clone(s.update.net);
+  }
   if (s.cli) state.cli = s.cli;
   if (s.watch) state.watch = s.watch;
 }
@@ -265,7 +274,7 @@ function getWbScheme() {
 }
 
 function enabledRowsOf(scheme) {
-  return ((scheme && scheme.rows) || []).filter((r) => r.enabled !== false && String(r.label || '').trim());
+  return ((scheme && scheme.rows) || []).filter((r) => r.enabled !== false && !String(r.formula || '').trim() && String(r.label || '').trim());
 }
 
 function getNested(obj, path) {
@@ -310,7 +319,7 @@ function renderSidebar() {
     sub.textContent = '开箱即用，可直接读写表格';
   } else {
     title.textContent = '尚未登录金山文档';
-    sub.textContent = '点「登录金山文档」授权一次';
+    sub.textContent = '点「扫码登录金山文档」授权一次';
   }
   const upd = state.update;
   document.getElementById('sidebar-version').textContent = `填表侠 v${state.app.version || '1.3.0'}${upd && upd.status === 'downloaded' ? ' · 新版本已就绪' : ''}`;
@@ -362,9 +371,9 @@ function updateStatusText(u) {
     case 'available':
       return `发现新版本 v${u.version}，正在准备下载…`;
     case 'downloading':
-      return `正在后台下载新版本 v${u.version}… ${Number(u.percent) || 0}%`;
+      return `正在后台下载新版本 v${u.version}… ${Number(u.percent) || 0}%${u.downloadEngine === 'multi-range' ? '（多路并发加速）' : ''}${u.bytesPerSecond ? ` · ${fmtBytes(u.bytesPerSecond)}/s` : ''}`;
     case 'downloaded':
-      return `新版本 v${u.version} 已下载完成，重启软件即可自动安装。`;
+      return `新版本 v${u.version} 已下载完成${u.downloadSource ? `（通道：${esc(u.downloadSource.label || u.downloadSource.id)}${u.bytesPerSecond ? ` · ${fmtSpeed(u.bytesPerSecond)}` : ''}）` : ''}，重启软件即可自动安装。`;
     case 'not-available':
       return `当前已是最新版本 v${u.currentVersion}${u.checkedAt ? `（${fmtDateTime(u.checkedAt)} 检查）` : ''}。`;
     case 'error':
@@ -411,7 +420,87 @@ function renderUpdatePanel() {
       ${u.releaseUrl ? `<button class="btn btn-ghost btn-sm" data-action="open-release">${icon('external')}${status === 'error' ? '全部版本' : '发布页'}</button>` : ''}
       ${status === 'error' ? `<button class="btn btn-ghost btn-sm" data-action="copy-download-link">复制下载链接</button>` : ''}
     </div>
-    <label class="update-auto"><input type="checkbox" data-change="auto-check-update" ${u.autoCheck ? 'checked' : ''} ${u.enabled ? '' : 'disabled'}> 启动时自动检查并后台下载更新</label>`;
+    <label class="update-auto"><input type="checkbox" data-change="auto-check-update" ${u.autoCheck ? 'checked' : ''} ${u.enabled ? '' : 'disabled'}> 启动时自动检查并后台下载更新</label>
+    ${renderUpdateNetPanel()}`;
+}
+
+const UPDATE_MIRRORS = [
+  { id: 'gh-proxy.org', label: 'gh-proxy.org' },
+  { id: 'ghproxy.net', label: 'ghproxy.net' },
+  { id: 'gh-proxy.com', label: 'gh-proxy.com' },
+  { id: 'ghfast.top', label: 'ghfast.top' },
+  { id: 'hub.gitmirror.com', label: 'hub.gitmirror.com' },
+  { id: 'mirror.ghproxy.com', label: 'mirror.ghproxy.com' },
+];
+
+function fmtSpeed(bps) {
+  const v = Number(bps) || 0;
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB/s`;
+  return `${(v / 1024).toFixed(1)} KB/s`;
+}
+
+function renderUpdateNetPanel() {
+  const u = state.update || {};
+  const def = { mode: 'auto', mirrorId: '', customPrefix: '', proxy: '', insecure: false, concurrency: 8 };
+  const net = state.updateNetDraft || u.net || def;
+  const open = !!state.updateNetOpen;
+  const modeLabel = { auto: '自动测速择优', direct: '直连 GitHub', mirror: '指定加速镜像', custom: '自定义加速源' }[net.mode] || '自动测速择优';
+  const probe = state.updateProbe || u.lastProbe || null;
+  const mirrorOptions = UPDATE_MIRRORS.map((m) => `<option value="${esc(m.id)}" ${net.mirrorId === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  const probeRows = probe && Array.isArray(probe.results)
+    ? probe.results.map((r) => {
+        const pickable = r.ok && (r.id === 'direct' || UPDATE_MIRRORS.some((m) => m.id === r.id) || /^custom/i.test(String(r.id)));
+        let prefix = '';
+        if (/^custom/i.test(String(r.id))) {
+          // 形如 https://mirror.example.com/https://github.com/... -> 取第一段作为前缀
+          const m2 = String(r.url || '').match(/^(https?:\/\/[^/]+\/?)/i);
+          prefix = m2 ? m2[1] : '';
+        }
+        return `<tr>
+          <td>${esc(r.label || r.id)}</td>
+          <td>${r.ok ? `<b style="color:var(--teal,#0d9488)">${fmtSpeed(r.speedBps)}</b>` : '<span class="muted">不可用</span>'}</td>
+          <td class="muted" style="font-size:11.5px">${r.ok ? `${fmtBytes(r.bytes)} / ${r.durationMs}ms` : esc(String(r.error || '').slice(0, 42))}</td>
+          <td>${pickable ? `<button class="btn btn-link btn-sm" data-action="pick-update-source" data-id="${esc(r.id)}" data-prefix="${esc(prefix)}">选用</button>` : ''}</td>
+        </tr>`;
+      }).join('')
+    : '';
+  return `
+    <div style="margin-top:12px;border-top:1px dashed var(--line,#e2e8f0);padding-top:10px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-ghost btn-sm" data-action="toggle-update-net">${icon('bolt')}网络加速设置${open ? '（收起）' : '（下载慢？点此一键提速）'}</button>
+        <span class="pill ${net.mode === 'auto' ? 'teal' : 'blue'}">${esc(modeLabel)} · ${net.concurrency || 8} 路并发</span>
+      </div>
+      ${open ? `
+        <div class="mini-tip" style="margin-top:8px">软件默认<b>自动测速择优 + 多路并发分段下载</b>（实测约比单连接快 8~9 倍），一般无需设置即可明显提速。若仍偏慢或需要走自己的代理，可一键测速并选用最快通道。</div>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="field">
+            <label>下载模式</label>
+            <select class="select sm" data-change="update-net-mode">
+              <option value="auto" ${net.mode === 'auto' ? 'selected' : ''}>自动测速择优（推荐）</option>
+              <option value="direct" ${net.mode === 'direct' ? 'selected' : ''}>直连 GitHub</option>
+              <option value="mirror" ${net.mode === 'mirror' ? 'selected' : ''}>指定内置加速镜像</option>
+              <option value="custom" ${net.mode === 'custom' ? 'selected' : ''}>自定义加速源</option>
+            </select>
+          </div>
+          ${net.mode === 'mirror' ? `<div class="field"><label>内置加速镜像</label><select class="select sm" data-change="update-net-mirror">${mirrorOptions}</select></div>` : ''}
+          ${net.mode === 'custom' ? `<div class="field span-2"><label>自定义加速源前缀</label><input type="text" class="input sm" data-bind="updateNetDraft.customPrefix" value="${esc(net.customPrefix || '')}" placeholder="https://your-gh-mirror.example.com/" spellcheck="false"></div>` : ''}
+          <div class="field"><label>HTTP / SOCKS5 代理（可选）</label><input type="text" class="input sm" data-bind="updateNetDraft.proxy" value="${esc(net.proxy || '')}" placeholder="http://127.0.0.1:7890" spellcheck="false"></div>
+          <div class="field"><label>并发分段数</label>
+            <select class="select sm" data-change="update-net-concurrency">
+              ${[4, 8, 12, 16].map((n) => `<option value="${n}" ${Number(net.concurrency) === n ? 'selected' : ''}>${n} 路${n === 8 ? '（推荐）' : ''}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <label class="update-auto" style="margin-top:6px"><input type="checkbox" data-change="update-net-insecure" ${net.insecure ? 'checked' : ''}> 跳过 TLS 证书校验（仅当出现证书拦截错误时勾选）</label>
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" data-action="probe-update-sources" ${state.updateProbeLoading ? 'disabled' : ''}>${state.updateProbeLoading ? '<span class="spinner"></span>测速中…' : `${icon('zap')}一键测速各通道`}</button>
+          <button class="btn btn-primary btn-sm" data-action="save-update-net" ${state.updateNetSaving ? 'disabled' : ''}>${state.updateNetSaving ? '<span class="spinner"></span>保存中…' : '保存并应用'}</button>
+          <button class="btn btn-link btn-sm" data-action="reset-update-net">恢复默认</button>
+        </div>
+        ${probeRows ? `<table class="rows-table" style="margin-top:10px"><thead><tr><th>通道</th><th>实测速度</th><th>详情</th><th></th></tr></thead><tbody>${probeRows}</tbody></table>
+          ${probe && probe.best ? `<div class="mini-tip" style="margin-top:6px">最快通道：<b>${esc(probe.best.label || probe.best.id)}</b>（${fmtSpeed(probe.best.speedBps)}）。点「选用」后会切换为该通道并自动保存。</div>` : ''}` : ''}
+      ` : ''}
+    </div>`;
 }
 
 function handleUpdateStatus(st) {
@@ -639,12 +728,17 @@ function renderSchemes() {
   const enabledCount = rows.filter((r) => r.enabled !== false && String(r.label || '').trim()).length;
   const warnings = d._warnings || [];
 
+  const aliasText = (r) => Array.isArray(r.aliases) ? r.aliases.join(', ') : String(r.aliases || '');
   const rowsHtml = rows.length
-    ? rows.map((r, i) => `
+    ? rows.map((r, i) => {
+        const isFormula = !!String(r.formula || '').trim();
+        return `
         <tr class="${r.enabled === false ? 'disabled' : ''}">
           <td class="col-check"><label class="check"><input type="checkbox" data-change="row-enabled" data-index="${i}" ${r.enabled !== false ? 'checked' : ''}></label></td>
-          <td class="col-rowno"><input type="number" min="1" class="input sm" data-bind="schemeDraft.rows.${i}.row" data-number="1" value="${esc(r.row)}" title="在线表格中的行号（从 1 开始）"></td>
-          <td><input type="text" class="input sm row-label-input" data-bind="schemeDraft.rows.${i}.label" value="${esc(r.label)}" placeholder="指标名称，需与在线表格一致"></td>
+          <td class="col-rowno"><input type="number" min="1" class="input sm" data-bind="schemeDraft.rows.${i}.row" data-number="1" value="${esc(r.row)}" title="在线表格中的参考行号（从 1 开始）；智能匹配模式下会自动跟随行号变动"></td>
+          <td><input type="text" class="input sm row-label-input" data-bind="schemeDraft.rows.${i}.label" value="${esc(r.label)}" placeholder="${isFormula ? '衍生指标名称' : '指标名称，需与在线表格一致'}"></td>
+          <td><input type="text" class="input sm" data-bind="schemeDraft.rows.${i}.aliases" value="${esc(aliasText(r))}" placeholder="可选，如 营收,营业收入" title="数据源里叫法不同时，用逗号分隔多个别名"></td>
+          <td class="col-formula"><input type="text" class="input sm mono" data-bind="schemeDraft.rows.${i}.formula" value="${esc(r.formula || '')}" placeholder="${isFormula ? '如 SUM(R3,R4)' : '留空=手填；填公式=自动算'}" title="自动计算公式，填了公式就不需要在模板里手填"></td>
           <td class="col-type">
             <select class="select sm" data-change="row-type" data-index="${i}">
               <option value="number" ${r.type !== 'text' ? 'selected' : ''}>数值</option>
@@ -652,7 +746,8 @@ function renderSchemes() {
             </select>
           </td>
           <td class="col-del"><button class="icon-btn" data-action="remove-row" data-index="${i}" title="删除这一行">${icon('trash')}</button></td>
-        </tr>`).join('')
+        </tr>`;
+      }).join('')
     : '';
 
   const snapshotHtml = hasSnapshot
@@ -753,22 +848,66 @@ function renderSchemes() {
         </div>
 
         <div class="editor-section">
-          <div class="editor-section-title"><span class="step-mini">3</span>要填的行<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">只有勾选的行会出现在模板里</span></div>
+          <div class="editor-section-title"><span class="step-mini">3</span>指标行 · 别名与自动计算<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">别名用于适配不同叫法；填了公式的行自动计算、无需手填</span></div>
           ${rows.length ? `
           <div class="rows-wrap">
             <div class="rows-scroll">
               <table class="rows-table">
-                <thead><tr><th class="col-check"></th><th class="col-rowno">在线行号</th><th>指标名称（与在线表格保持一致）</th><th class="col-type">数据类型</th><th class="col-del"></th></tr></thead>
+                <thead><tr><th class="col-check"></th><th class="col-rowno">参考行号</th><th>指标名称</th><th>数据源别名（可选）</th><th class="col-formula">自动计算公式（可选）</th><th class="col-type">数据类型</th><th class="col-del"></th></tr></thead>
                 <tbody>${rowsHtml}</tbody>
               </table>
             </div>
           </div>
           <div class="row between mt-8">
-            <button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}添加一行</button>
-            <span class="muted" style="font-size:12px">已勾选 <b style="color:var(--primary-700)">${enabledCount}</b> / ${rows.length} 行</span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}添加手填行</button>
+              <button class="btn btn-ghost btn-sm" data-action="add-formula-row">${icon('plus')}添加公式自动计算行</button>
+            </div>
+            <span class="muted" style="font-size:12px">已启用 <b style="color:var(--primary-700)">${enabledCount}</b> / ${rows.length} 行（其中公式行 ${rows.filter((r) => r.enabled !== false && String(r.formula || '').trim()).length} 行）</span>
           </div>` : `
           <div class="banner info">${icon('info')}<div>还没有数据行。解析在线表格后会自动识别指标名称列里的行；也可以点击下方按钮手动添加。</div></div>
           <div class="mt-14"><button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}手动添加一行</button></div>`}
+          <details class="rules-help mt-8">
+            <summary>自动计算公式怎么用？点开看语法与例子</summary>
+            <div class="rules-help-body">
+              <p>在「自动计算公式」里填表达式，导入数据时软件会按日期自动算好并写入在线表，<b>不需要在模板里手填</b>。</p>
+              <ul>
+                <li><b>引用同行其他指标</b>：<code>R3</code> 表示参考行号 3 那一行的数值；多指标相减如 <code>SUM(R3, R4) - R5</code>。</li>
+                <li><b>常用函数</b>：<code>SUM(...)</code> 求和、<code>AVG(...)</code> 平均、<code>MAX(...)</code> / <code>MIN(...)</code>、<code>DIFF(a, b)</code> 差、<code>RATIO(a, b)</code> 占比、<code>ROUND(x, n)</code> 四舍五入、<code>ABS(x)</code> 绝对值。</li>
+                <li><b>按上一日计算</b>：<code>PREV</code> 指本指标前一日的数值，<code>PREV_RATIO(R3)</code> 可用上一日其他指标做环比分母，例如 <code>ROUND((R3 - PREV) / PREV * 100, 2)</code> 自动算环比增幅（%）。</li>
+                <li><b>四则运算</b>：支持 <code>+ - * / ( )</code> 与数字常量，例如 <code>(R3 + R4) * 0.15</code>。</li>
+              </ul>
+              <p class="muted">提示：公式行只写计算值，不会出现在手填模板里，从源头省掉人工计算。</p>
+            </div>
+          </details>
+        </div>
+
+        <div class="editor-section">
+          <div class="editor-section-title"><span class="step-mini">4</span>自动化规则<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">让表格行号变动、新日期、不同数据源都能自动适配</span></div>
+          <div class="form-grid three">
+            <div class="field">
+              <label>行定位方式</label>
+              <select class="select" data-change="scheme-match-mode">
+                <option value="label" ${d.matchMode !== 'row' ? 'selected' : ''}>按指标名智能匹配（推荐）</option>
+                <option value="row" ${d.matchMode === 'row' ? 'selected' : ''}>按固定行号</option>
+              </select>
+              <div class="help">在线表插入/删除行后，按名称+别名自动跟随，不用重新数行号。</div>
+            </div>
+            <div class="field">
+              <label>写入策略</label>
+              <select class="select" data-change="scheme-write-mode">
+                <option value="overwrite" ${(d.writeMode || 'overwrite') === 'overwrite' ? 'selected' : ''}>覆盖更新（新值写入）</option>
+                <option value="skipExisting" ${d.writeMode === 'skipExisting' ? 'selected' : ''}>只填空白格（保护已有值）</option>
+                <option value="onlyChanged" ${d.writeMode === 'onlyChanged' ? 'selected' : ''}>仅写有变化的值</option>
+              </select>
+              <div class="help">每次导入也可在工作台临时覆盖此设置。</div>
+            </div>
+            <div class="field">
+              <label>新日期列</label>
+              <label class="switch-line"><input type="checkbox" data-change="scheme-auto-date" ${d.autoAddDateColumn !== false ? 'checked' : ''}> <span>在线缺列时自动补日期列</span></label>
+              <div class="help">数据源里出现在线表还没有的日期时，自动新增表头列再写入。</div>
+            </div>
+          </div>
         </div>
 
         <div class="editor-foot">
@@ -831,8 +970,9 @@ function renderWorkbench() {
 
   const options = state.schemes.map((s) => `<option value="${esc(s.id)}" ${s.id === scheme.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
 
+  const derivedCount = ((scheme && scheme.rows) || []).filter((r) => r.enabled !== false && String(r.formula || '').trim()).length;
   const genResultHtml = wb.genResult
-    ? `<div class="banner success mt-14">${icon('checkCircle')}<div class="flex-1"><b>模板已生成：</b>${esc(wb.genResult.fileName)}<br>共 ${wb.genResult.totalRows} 行（${wb.genResult.days} 天 × ${wb.genResult.metrics} 个指标）。填好「数值」列后回到右侧导入。<br><button class="btn btn-link" style="padding-left:0" data-action="show-in-folder" data-path="${esc(wb.genResult.filePath)}">${icon('folder')}打开所在文件夹</button></div></div>`
+    ? `<div class="banner success mt-14">${icon('checkCircle')}<div class="flex-1"><b>模板已生成：</b>${esc(wb.genResult.fileName)}<br>共 ${wb.genResult.totalRows} 行（${wb.genResult.days} 天 × ${wb.genResult.metrics} 个手填指标${derivedCount ? `，另有 ${derivedCount} 个公式指标导入时自动算好` : ''}）。填好「数值」列后回到右侧导入。<br><button class="btn btn-link" style="padding-left:0" data-action="show-in-folder" data-path="${esc(wb.genResult.filePath)}">${icon('folder')}打开所在文件夹</button></div></div>`
     : '';
 
   const dropContent = !ready
@@ -843,7 +983,7 @@ function renderWorkbench() {
       ? `<div class="dz-icon"><span class="spinner lg"></span></div><div class="dz-title">正在读取在线表头并生成预览…</div><div class="dz-sub">正在核对日期对应的列和当前单元格内容</div>`
       : wb.preview
         ? `<div class="dz-icon">${icon('file')}</div><div class="dz-title">已导入模板，点击可重新选择文件</div><div class="dz-file">${icon('file')}<span class="truncate">${esc(wb.preview.fileName)}</span></div>`
-        : `<div class="dz-icon">${icon('upload')}</div><div class="dz-title">点击选择 或 拖拽 <em>.xlsx</em> 文件到这里</div><div class="dz-sub">仅支持由本软件生成的模板；数据只会在你确认后写入在线表格</div>`;
+        : `<div class="dz-icon">${icon('upload')}</div><div class="dz-title">点击选择 或 拖拽 <em>.xlsx / .csv</em> 到这里</div><div class="dz-sub">支持本软件模板，也支持任意 Excel/CSV 数据表（自动识别长表/宽表布局）；数据只会在你确认后写入在线表格</div>`;
 
   return `
   <div class="page">
@@ -889,9 +1029,9 @@ function renderWorkbench() {
       </div>
 
       <div class="wb-card card">
-        <div class="wb-step green"><span class="num">2</span>导入填好的模板</div>
-        <h3>上传数据，自动对应日期</h3>
-        <p class="desc">在生成的模板里填好数值后上传。软件会读取在线表头，把每个日期映射到对应列，并列出即将写入的单元格。</p>
+        <div class="wb-step green"><span class="num">2</span>导入数据，自动适配</div>
+        <h3>上传模板或任意 Excel / CSV</h3>
+        <p class="desc">智能按指标名定位在线行、自动计算衍生指标、补齐缺失的日期列，并把每个日期映射到对应列；确认预览后才写入并回读校验。</p>
         <div class="dropzone ${!ready ? 'locked' : ''} ${wb.previewLoading ? 'is-loading' : ''}" id="dropzone" data-action="${!ready ? 'goto' : 'pick-template'}" data-view="settings">
           ${dropContent}
         </div>
@@ -899,7 +1039,7 @@ function renderWorkbench() {
           <input type="checkbox" data-change="wb-skip-existing" ${wb.skipExisting ? 'checked' : ''}>
           <span><b>只填空白格</b>：跳过在线表已有数据的单元格，不覆盖他人已填内容</span>
         </label>
-        <div class="mini-tip"><strong>日期怎么对应？</strong> 模板里的 2026-12-23 会匹配在线表头中的「12月23日」或「2026-12-23」；找不到对应列时会明确提示，不会乱填到其他列。</div>
+        <div class="mini-tip"><strong>怎么自动适配？</strong> 指标按名称/别名跟随行号变化；公式行自动算好；新日期自动补列；找不到对应列时会明确提示，不会乱填到其他列。若需严格只填空白格，也可在「填表方案 → 自动化规则」设置默认写入策略。</div>
       </div>
     </div>
 
@@ -950,10 +1090,24 @@ function renderPreview() {
     ? `<div class="issue-box warn"><div class="issue-title">${icon('info')}行标签核对提醒（不影响写入，但建议确认）</div><ul class="issue-list">${p.labelWarnings.slice(0, 8).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
     : '';
 
+  const layoutNames = { template: '本软件模板', long: '长表（日期/指标/数值）', wide_date_cols: '宽表（首列指标，其余列日期）', wide_date_rows: '宽表（首列日期，其余列指标）' };
+  const writeModeNames = { overwrite: '覆盖更新', skipExisting: '只填空白格', onlyChanged: '仅写变化值' };
+  const autoBoxes = [];
+  if (p.layout && p.layout !== 'template') autoBoxes.push(`识别数据源布局：<b>${esc(layoutNames[p.layout] || p.layout)}</b>`);
+  if (s.rowCorrectionCount) autoBoxes.push(`按指标名/别名智能校正行号 <b>${s.rowCorrectionCount}</b> 处`);
+  if (s.autoAddedColumnCount) autoBoxes.push(`为在线表自动补建日期列 <b>${s.autoAddedColumnCount}</b> 列（确认写入时同步写表头）`);
+  if (s.derivedCount) autoBoxes.push(`按方案公式自动算出衍生指标 <b>${s.derivedCount}</b> 格`);
+  const autoHtml = autoBoxes.length
+    ? `<div class="banner info mt-8">${icon('info')}<div>${autoBoxes.map((x) => `<div>${x}</div>`).join('')}</div></div>`
+    : '';
+  const correctionsHtml = p.rowCorrections && p.rowCorrections.length
+    ? `<div class="issue-box warn"><div class="issue-title">${icon('info')}行号智能校正</div><ul class="issue-list">${p.rowCorrections.slice(0, 8).map((rc) => `<li>${esc(rc.message || `${rc.label}：第 ${rc.from} 行 → 第 ${rc.to} 行`)}</li>`).join('')}</ul></div>`
+    : '';
+
   const mapsHtml = p.dateMappings.length
     ? p.dateMappings.map((dm) => {
         if (dm.status === 'ok') {
-          return `<span class="map-item ok">${esc(dm.date)}<span class="arrow">→</span>${dm.cols.map((c) => `<b>${esc(c.letter)} 列 · ${esc(c.header)}</b>`).join(' ')}</span>`;
+          return `<span class="map-item ok">${esc(dm.date)}<span class="arrow">→</span>${dm.cols.map((c) => `<b>${esc(c.letter)} 列 · ${esc(c.header)}</b>`).join(' ')}${dm.autoCreated ? '<b class="pill violet">自动补列</b>' : ''}</span>`;
         }
         if (dm.status === 'missing') return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>未找到对应列</b></span>`;
         return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>匹配到多列：${dm.cols.map((c) => c.letter).join('、')}</b></span>`;
@@ -1002,14 +1156,18 @@ function renderPreview() {
       <div class="pstat amber">覆盖 <b>${s.overwriteCount}</b> 格</div>
       ${s.sameCount ? `<div class="pstat">内容相同 <b>${s.sameCount}</b> 格</div>` : ''}
       ${s.skipExistingCount ? `<div class="pstat green">只填空白跳过 <b>${s.skipExistingCount}</b> 格</div>` : ''}
+      ${s.derivedCount ? `<div class="pstat violet">公式自动算 <b>${s.derivedCount}</b> 格</div>` : ''}
+      ${s.autoAddedColumnCount ? `<div class="pstat violet">自动补列 <b>${s.autoAddedColumnCount}</b> 列</div>` : ''}
       <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
       ${s.errorCount ? `<div class="pstat red">需修正 <b>${s.errorCount}</b> 项</div>` : ''}
     </div>
+    ${autoHtml}
     <div class="mapping-box">
-      <div class="mapping-title">${icon('calendar')}模板日期 → 在线表格列</div>
+      <div class="mapping-title">${icon('calendar')}数据日期 → 在线表格列 <span class="muted" style="font-weight:400;font-size:11.5px">· 策略：${esc(writeModeNames[p.writeMode] || (p.skipExisting ? '只填空白格' : '覆盖更新'))}</span></div>
       <div class="mapping-list">${mapsHtml}</div>
     </div>
     ${issuesHtml}
+    ${correctionsHtml}
     ${warningsHtml}
     ${tableHtml}
     <div class="preview-foot">
@@ -1172,15 +1330,15 @@ function renderSettings() {
             <p>${ready
               ? '凭据已保存在 Windows 凭据管理器，解析表格、生成模板、导入回填都可以直接使用。'
               : loggingIn
-                ? '已调起授权确认：浏览器已登录个人 WPS 时通常几秒自动完成；若未自动弹出，可点「在浏览器打开授权页」或用内置窗口扫码确认。'
-                : '点「登录金山文档」会自动打开官方授权确认；浏览器已登录个人 WPS 账号时通常几秒即可自动完成，无需手动复制令牌。'}</p>
+                ? '已弹出内置授权窗口并显示 WPS 扫码 / 登录界面：用个人 WPS 账号扫码或登录确认即可，完成后这里会自动变成「已登录」。'
+                : '点「扫码登录金山文档」会直接弹出内置窗口显示官方扫码 / 登录界面，无需复制代码或令牌，也不用切换到浏览器。'}</p>
           </div>
         </div>
         ${loggingIn
-          ? `<div class="banner info mt-14">${icon('info')}<div><span class="spinner" style="display:inline-block;width:12px;height:12px;border-width:2px;margin-right:6px;vertical-align:-2px"></span>正在等待你在授权页确认登录…完成后这里会自动变成「已登录」。</div></div>
+          ? `<div class="banner info mt-14">${icon('info')}<div><span class="spinner" style="display:inline-block;width:12px;height:12px;border-width:2px;margin-right:6px;vertical-align:-2px"></span>授权窗口已打开，请在窗口中扫码或登录个人 WPS 账号确认；完成后会自动关闭窗口并变为「已登录」。</div></div>
              <div class="auth-actions mt-14">
-               <button class="btn btn-primary" data-action="open-login-external">${icon('external')}在浏览器打开授权页</button>
-               <button class="btn btn-ghost" data-action="open-login-embedded">${icon('lock')}用内置窗口打开</button>
+               <button class="btn btn-primary" data-action="open-login-embedded">${icon('lock')}${state.auth && state.auth.embeddedOpen ? '重新聚焦授权窗口' : '重新弹出授权窗口'}</button>
+               <button class="btn btn-ghost" data-action="open-login-external">${icon('external')}改用浏览器打开</button>
                <button class="btn btn-danger-soft" data-action="cancel-login">取消登录</button>
              </div>`
           : `<div class="auth-actions">
@@ -1188,7 +1346,7 @@ function renderSettings() {
                 ? `<button class="btn btn-primary" data-action="refresh-login">${icon('refresh')}刷新登录状态</button>
                    <button class="btn btn-ghost" data-action="test-connection" ${state.testing ? 'disabled' : ''}>${state.testing ? `<span class="spinner"></span>测试中…` : `${icon('zap')}测试连接`}</button>
                    <button class="btn btn-danger-soft" data-action="logout">退出登录</button>`
-                : `<button class="btn btn-primary btn-lg" data-action="start-login">${icon('user')}登录金山文档</button>`}
+                : `<button class="btn btn-primary btn-lg" data-action="start-login">${icon('user')}扫码登录金山文档</button>`}
             </div>`}
         ${lastError && !ready ? `<div class="banner warn mt-14">${icon('alert')}<div>${esc(lastError)}</div></div>` : ''}
         ${tr ? `<div class="banner ${tr.ok ? 'success' : 'error'} mt-14">${icon(tr.ok ? 'checkCircle' : 'alert')}<div>${esc(tr.message)}</div></div>` : ''}
@@ -1206,7 +1364,7 @@ function renderSettings() {
         <div class="settings-card card" style="margin-top:18px">
           <h3>${icon('book')}开箱即用三步走</h3>
           <div class="guide-steps">
-            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">点左侧 <b>「登录金山文档」</b>，完成一次官方授权登录。授权凭据保存在 Windows 凭据管理器（通常有效期约一年），<b>不用复制任何代码或令牌</b>。</div></div>
+            <div class="guide-step"><div class="guide-num">1</div><div class="guide-body">点 <b>「扫码登录金山文档」</b>，直接弹出内置窗口显示官方扫码 / 登录界面，确认一次即可。授权凭据保存在 Windows 凭据管理器（通常有效期约一年），<b>不用复制任何代码或令牌</b>。</div></div>
             <div class="guide-step"><div class="guide-num">2</div><div class="guide-body">到「填表方案」粘贴任意个人金山文档分享链接（形如 <span class="code-chip">https://www.kdocs.cn/l/xxxx</span>），点「解析并读取」识别日期表头和指标行，勾选要填的行并保存。不同链接可保存成多个方案。</div></div>
             <div class="guide-step"><div class="guide-num">3</div><div class="guide-body">之后每天只需在「模板与回填」生成模板 → 填数值 → 导入预览 → 确认写入。软件会自动按日期对应列、逐格回读校验。</div></div>
           </div>
@@ -1229,7 +1387,7 @@ function renderHelp() {
           <h3>四步完成自动填表</h3>
           <p>第一次使用按这个顺序操作，之后每天只需要第 3、4 步。</p>
           <div class="help-list">
-            <div class="help-item"><div class="n">1</div><div><h4>登录个人金山文档</h4><p>一次性的准备：在「WPS 配置」点「登录金山文档」，通过官方授权页登录个人账号一次即可（可自动调起浏览器确认，也可用内置窗口）。授权凭据存在系统凭据管理器，之后无需重复登录，也不用复制代码、建脚本或生成令牌；无需企业 WPS。</p></div></div>
+            <div class="help-item"><div class="n">1</div><div><h4>登录个人金山文档</h4><p>一次性的准备：在「WPS 配置」点「扫码登录金山文档」，会直接弹出内置窗口显示官方扫码 / 登录界面，扫码或登录个人账号确认一次即可（内置窗口加载受限时可一键改用浏览器）。授权凭据存在系统凭据管理器，之后无需重复登录，也不用复制代码、建脚本或生成令牌；无需企业 WPS。</p></div></div>
             <div class="help-item"><div class="n">2</div><div><h4>设置填表方案</h4><p>在「填表方案」粘贴在线表格链接并点击「解析并读取」。软件会识别日期表头（如 12月22日）和指标行（如 官旗消耗），勾选你要填的行并保存。不同链接、不同表格可以保存成多个方案。</p></div></div>
             <div class="help-item"><div class="n">3</div><div><h4>生成模板并填写</h4><p>在「模板与回填」选择日期（支持一次生成多天），点击「生成 Excel 模板」。打开生成的 .xlsx，只需在「数值」列填数；日期已预填，改动日期就能把数据填到别的日期列。</p></div></div>
             <div class="help-item"><div class="n">4</div><div><h4>导入预览并写入</h4><p>回到「模板与回填」上传填好的模板。软件读取在线表头，把每个日期映射到对应列并列出预览；确认无误后点击「确认写入」，写入后会自动逐格回读校验。</p></div></div>
@@ -1579,7 +1737,14 @@ async function saveSchemeFlow() {
       label: String(r.label || '').trim(),
       type: r.type === 'text' ? 'text' : 'number',
       enabled: r.enabled !== false,
+      aliases: Array.isArray(r.aliases)
+        ? r.aliases.map((a) => String(a || '').trim()).filter(Boolean)
+        : String(r.aliases || '').split(/[|,，;；]/).map((a) => a.trim()).filter(Boolean),
+      formula: String(r.formula || '').trim().slice(0, 300),
     })).filter((r) => r.row >= 1 && r.label);
+    payload.matchMode = d.matchMode === 'row' ? 'row' : 'label';
+    payload.writeMode = ['overwrite', 'skipExisting', 'onlyChanged'].includes(d.writeMode) ? d.writeMode : 'overwrite';
+    payload.autoAddDateColumn = d.autoAddDateColumn !== false;
     const saved = await window.api.saveScheme(payload);
     await refreshServerState();
     state.activeSchemeId = saved.id;
@@ -1631,7 +1796,13 @@ async function handleTemplateFile(filePath) {
     wb.previewLoading = false;
     renderView();
     scrollToEl('preview-card');
-    if (preview.canWrite) toast(`预览已生成：将写入 ${preview.summary.writeCount} 格${preview.summary.skipExistingCount ? `（跳过已有值 ${preview.summary.skipExistingCount} 格）` : ''}，请核对后确认写入。`, 'success');
+    if (preview.canWrite) {
+      const extra = [];
+      if (preview.summary.derivedCount) extra.push(`自动算出 ${preview.summary.derivedCount} 格`);
+      if (preview.summary.autoAddedColumnCount) extra.push(`自动补 ${preview.summary.autoAddedColumnCount} 列`);
+      if (preview.summary.rowCorrectionCount) extra.push(`校正 ${preview.summary.rowCorrectionCount} 处行号`);
+      toast(`预览已生成：将写入 ${preview.summary.writeCount} 格${preview.summary.skipExistingCount ? `（跳过已有值 ${preview.summary.skipExistingCount} 格）` : ''}${extra.length ? `，${extra.join('、')}` : ''}，请核对后确认写入。`, 'success');
+    }
     else if (preview.cannotReason === 'all_skipped') toast(`已按「只填空白格」规则跳过全部 ${preview.summary.skipExistingCount} 格已有数据，无需写入。`, 'info');
     else toast(`预览完成，但有 ${preview.summary.errorCount} 个问题需要先处理。`, 'error');
   } catch (err) {
@@ -1701,6 +1872,9 @@ function handleBind(el) {
     state.settingsDirty = true;
   } else if (path.startsWith('wb.')) {
     setNested(state.wb, path.slice('wb.'.length), val);
+  } else if (path.startsWith('updateNetDraft.')) {
+    if (!state.updateNetDraft) state.updateNetDraft = clone((state.update && state.update.net) || { mode: 'auto', concurrency: 8 });
+    setNested(state.updateNetDraft, path.slice('updateNetDraft.'.length), val);
   }
 }
 
@@ -1765,6 +1939,18 @@ document.addEventListener('change', async (e) => {
     } catch (err) {
       toast(err.message || '保存更新设置失败', 'error');
     }
+    return;
+  }
+
+  if (change && change.startsWith('update-net-')) {
+    if (!state.updateNetDraft) state.updateNetDraft = clone((state.update && state.update.net) || { mode: 'auto', concurrency: 8 });
+    const net = state.updateNetDraft;
+    if (change === 'update-net-mode') net.mode = el.value;
+    else if (change === 'update-net-mirror') net.mirrorId = el.value;
+    else if (change === 'update-net-concurrency') net.concurrency = Number(el.value) || 8;
+    else if (change === 'update-net-insecure') net.insecure = !!el.checked;
+    const panel = document.getElementById('update-panel');
+    if (panel) panel.innerHTML = renderUpdatePanel();
     return;
   }
 
@@ -1848,6 +2034,16 @@ document.addEventListener('change', async (e) => {
       d.rows[idx].type = el.value === 'text' ? 'text' : 'number';
       markSchemeDirty();
     }
+    return;
+  }
+
+  if (change === 'scheme-match-mode' || change === 'scheme-write-mode' || change === 'scheme-auto-date') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    if (change === 'scheme-match-mode') d.matchMode = el.value === 'row' ? 'row' : 'label';
+    else if (change === 'scheme-write-mode') d.writeMode = el.value;
+    else d.autoAddDateColumn = !!el.checked;
+    markSchemeDirty();
     return;
   }
 
@@ -2038,6 +2234,18 @@ const ACTIONS = {
     const maxRow = (d.rows || []).reduce((m, r) => Math.max(m, Number(r.row) || 0), 0);
     d.rows = d.rows || [];
     d.rows.push({ row: Math.max(maxRow + 1, 2), label: '', type: 'number', enabled: true });
+    markSchemeDirty();
+    renderView();
+    const inputs = document.querySelectorAll('.rows-table .row-label-input');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  },
+
+  async 'add-formula-row'() {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const maxRow = (d.rows || []).reduce((m, r) => Math.max(m, Number(r.row) || 0), 0);
+    d.rows = d.rows || [];
+    d.rows.push({ row: Math.max(maxRow + 1, 2), label: '', type: 'number', enabled: true, formula: '', aliases: [] });
     markSchemeDirty();
     renderView();
     const inputs = document.querySelectorAll('.rows-table .row-label-input');
@@ -2287,7 +2495,7 @@ const ACTIONS = {
       const res = await window.api.startLogin();
       if (res && res.state) applyServerState(res.state);
       renderAll();
-      toast('正在等待官方授权确认：浏览器已登录个人 WPS 时通常几秒自动完成；若未弹出，可点「在浏览器打开授权页」或「用内置窗口打开」。', 'info', '登录中');
+      toast('已弹出内置授权窗口，请直接扫码或登录个人 WPS 账号确认；若提示窗口未弹出，可点「改用浏览器打开」。', 'info', '扫码登录');
     } catch (err) {
       toast(err.message || '启动登录失败', 'error');
     }
@@ -2364,6 +2572,77 @@ const ACTIONS = {
       state.testResult = { ok: false, message: err.message || '测试失败' };
       renderView();
     }
+  },
+
+  'toggle-update-net'() {
+    state.updateNetOpen = !state.updateNetOpen;
+    if (state.updateNetOpen && !state.updateNetDraft) state.updateNetDraft = clone((state.update && state.update.net) || { mode: 'auto', concurrency: 8 });
+    const panel = document.getElementById('update-panel');
+    if (panel) panel.innerHTML = renderUpdatePanel();
+  },
+
+  async 'save-update-net'() {
+    const net = state.updateNetDraft || (state.update && state.update.net) || {};
+    state.updateNetSaving = true;
+    const p0 = document.getElementById('update-panel');
+    if (p0) p0.innerHTML = renderUpdatePanel();
+    try {
+      const res = await window.api.setUpdateNet(net);
+      if (res && res.update) state.update = res.update;
+      if (res && res.state) applyServerState(res.state);
+      state.updateNetDraft = clone((res && res.update && res.update.net) || net);
+      toast('网络加速设置已保存并立即生效：检查与下载将按此配置执行。', 'success');
+    } catch (err) {
+      toast(err.message || '保存网络设置失败', 'error');
+    } finally {
+      state.updateNetSaving = false;
+      const p = document.getElementById('update-panel');
+      if (p) p.innerHTML = renderUpdatePanel();
+    }
+  },
+
+  async 'reset-update-net'() {
+    state.updateNetDraft = { mode: 'auto', mirrorId: '', customPrefix: '', proxy: '', insecure: false, concurrency: 8 };
+    await ACTIONS['save-update-net']();
+  },
+
+  async 'probe-update-sources'() {
+    state.updateProbeLoading = true;
+    const p0 = document.getElementById('update-panel');
+    if (p0) p0.innerHTML = renderUpdatePanel();
+    try {
+      const probe = await window.api.probeUpdateSources();
+      state.updateProbe = probe;
+      if (probe && probe.net) state.updateNetDraft = clone(probe.net);
+      const best = probe && probe.best;
+      toast(
+        best
+          ? `测速完成：最快通道为 ${best.label || best.id}（${fmtSpeed(best.speedBps)}），可点「选用」切换。`
+          : '测速完成：当前候选通道均不可用，可填写代理或自定义加速源后再测速。',
+        best ? 'success' : 'info'
+      );
+    } catch (err) {
+      toast(err.message || '测速失败', 'error');
+    } finally {
+      state.updateProbeLoading = false;
+      const p = document.getElementById('update-panel');
+      if (p) p.innerHTML = renderUpdatePanel();
+    }
+  },
+
+  async 'pick-update-source'(el) {
+    const id = el.dataset.id || '';
+    const prefix = el.dataset.prefix || '';
+    if (!state.updateNetDraft) state.updateNetDraft = clone((state.update && state.update.net) || {});
+    if (id === 'direct') state.updateNetDraft.mode = 'direct';
+    else if (UPDATE_MIRRORS.some((m) => m.id === id)) {
+      state.updateNetDraft.mode = 'mirror';
+      state.updateNetDraft.mirrorId = id;
+    } else if (prefix) {
+      state.updateNetDraft.mode = 'custom';
+      state.updateNetDraft.customPrefix = prefix;
+    }
+    await ACTIONS['save-update-net']();
   },
 
   async 'check-update'() {

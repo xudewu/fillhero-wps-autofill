@@ -126,6 +126,11 @@ function buildDirectLoginUrl(authGuideUrl) {
   return `https://account.wps.cn/login?cb=${encodeURIComponent(cb)}`;
 }
 
+/** 内置授权窗口应优先加载直达 WPS 扫码/登录页的地址，其次才是官方引导页 */
+function pickEmbeddedLoginUrl(authInfo = {}) {
+  return String(authInfo.loginUrl || authInfo.authUrl || '').trim();
+}
+
 function parseJsonLoose(text) {
   const s = String(text || '').trim();
   if (!s) return null;
@@ -695,6 +700,7 @@ module.exports = {
   loadCliSpec,
   extractExeFromZip,
   buildDirectLoginUrl,
+  pickEmbeddedLoginUrl,
   mapCliError,
   cleanChildEnv,
 };

@@ -266,7 +266,7 @@ test('模板生成 → 填写 → 解析 → 预览 → 写入 → 回读校验'
   assert.equal(history[0].status, 'success');
 });
 
-test('相同值不提示覆盖；缺失日期会阻止写入', async () => {
+test('相同值不提示覆盖；新日期默认自动补列，关闭后阻止写入', async () => {
   const scheme = store.getScheme('seed-example');
   const filledPath = path.join(tmp, '填好的.xlsx');
   const preview = await service.previewImport({ schemeId: scheme.id, filePath: filledPath });
@@ -279,15 +279,26 @@ test('相同值不提示覆盖；缺失日期会阻止写入', async () => {
   const ws = wb.getWorksheet('填报数据');
   ws.getCell('A2').value = '2027-01-03';
   ws.getCell('A3').value = '2027-01-03';
-  const badPath = path.join(tmp, '缺日期.xlsx');
-  await wb.xlsx.writeFile(badPath);
+  const newDatePath = path.join(tmp, '缺日期.xlsx');
+  await wb.xlsx.writeFile(newDatePath);
 
-  const bad = await service.previewImport({ schemeId: scheme.id, filePath: badPath });
+  const added = await service.previewImport({ schemeId: scheme.id, filePath: newDatePath });
+  assert.equal(added.canWrite, true);
+  assert.equal(added.summary.errorCount, 0);
+  assert.equal(added.summary.autoAddedColumnCount, 1);
+  assert.equal(added.newColumns.length, 1);
+  assert.equal(added.dateMappings.find((d) => d.date === '2027-01-03').status, 'ok');
+  assert.equal(added.dateMappings.find((d) => d.date === '2027-01-03').autoCreated, true);
+
+  // 关闭自动补列后，缺失日期仍然明确阻止写入
+  store.saveScheme({ ...scheme, autoAddDateColumn: false });
+  const bad = await service.previewImport({ schemeId: scheme.id, filePath: newDatePath });
   assert.equal(bad.canWrite, false);
   assert.equal(bad.summary.errorCount, 1);
   assert.equal(bad.dateMappings.find((d) => d.date === '2027-01-03').status, 'missing');
   assert.match(bad.issues[0].message, /找不到日期/);
   await assert.rejects(() => service.executeImport({ previewId: bad.previewId }), /预览中仍有错误/);
+  store.saveScheme(scheme);
 });
 
 test('日期跨年时按模板完整日期匹配带年份的表头', async () => {
@@ -345,4 +356,81 @@ test('写入接口失败时返回失败且不误报成功', async () => {
 test('WpsError 类型契约保持兼容', () => {
   const e = makeError('auth', 'x');
   assert.ok(e instanceof WpsError);
+});
+
+test('v1.5.0：通用 CSV 长表 + 别名 + 公式衍生 + 自动补日期列与执行写表头', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    rows: [
+      { row: 2, label: '指标A消耗', aliases: ['A消耗'], type: 'number', enabled: true },
+      { row: 3, label: '指标A成交', aliases: ['A成交'], type: 'number', enabled: true },
+      { row: 6, label: 'A总合计', formula: 'SUM(R2, R3)', type: 'number', enabled: true },
+    ],
+  });
+  const csv = path.join(tmp, 'v150-generic-long.csv');
+  fs.writeFileSync(csv, '\uFEFF日期,指标,数值\n2027-02-01,A消耗,10\n2027-02-01,A成交,30\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, sourceType: 'generic' });
+  assert.equal(preview.layout, 'long');
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.summary.errorCount, 0);
+  assert.equal(preview.summary.autoAddedColumnCount, 1);
+  assert.equal(preview.summary.derivedCount, 1);
+  assert.equal(preview.newColumns.length, 1);
+  assert.equal(preview.newColumns[0].col, 12);
+  assert.equal(preview.newColumns[0].header, '2月1日');
+  assert.equal(preview.dateMappings[0].autoCreated, true);
+  assert.equal(preview.cells.find((c) => c.cellRef === 'L2').value, 10);
+  assert.equal(preview.cells.find((c) => c.cellRef === 'L3').value, 30);
+  assert.equal(preview.cells.find((c) => c.cellRef === 'L6').value, 40);
+
+  const res = await service.executeImport({ previewId: preview.previewId });
+  assert.equal(res.success, true);
+  assert.equal(res.written, 3);
+  assert.equal(res.autoAddedColumnCount, 1);
+  assert.equal(res.derivedCount, 1);
+  assert.equal(mock.getCell(1, 12), '2月1日');
+  assert.equal(mock.getCell(2, 12), '10');
+  assert.equal(mock.getCell(3, 12), '30');
+  assert.equal(mock.getCell(6, 12), '40');
+  const hist = store.listHistory()[0];
+  assert.equal(hist.status, 'success');
+  assert.match(hist.summary, /自动补日期列 1 列/);
+  assert.match(hist.summary, /公式衍生 1 格/);
+
+  store.saveScheme(base);
+});
+
+test('v1.5.0：行号智能校正与只填空白格策略协同生效', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    rows: [
+      { row: 9, label: '指标A消耗', aliases: ['A消耗'], type: 'number', enabled: true },
+      { row: 8, label: '指标B消耗', aliases: ['B消耗'], type: 'number', enabled: true },
+    ],
+  });
+  const csv = path.join(tmp, 'v150-correction.csv');
+  fs.writeFileSync(csv, '日期,指标,数值\n2026-12-23,A消耗,11\n2026-12-23,B消耗,22\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, writeMode: 'skipExisting' });
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.summary.rowCorrectionCount, 2);
+  assert.equal(preview.summary.skipExistingCount, 1);
+  assert.equal(preview.summary.writeCount, 1);
+  const c2 = preview.cells.find((c) => c.cellRef === 'C2');
+  const c4 = preview.cells.find((c) => c.cellRef === 'C4');
+  assert.equal(c2.skippedExisting, true); // 在线 C2 已有 999，保护不覆盖
+  assert.equal(c4.value, 22); // 行号从 8 自动校正到在线第 4 行
+
+  const c2Before = mock.getCell(2, 3);
+  const res = await service.executeImport({ previewId: preview.previewId });
+  assert.equal(res.success, true);
+  assert.equal(res.written, 1);
+  assert.equal(res.rowCorrectionCount, 2);
+  assert.equal(mock.getCell(2, 3), c2Before); // 已有值保持不变
+  assert.equal(mock.getCell(4, 3), '22');
+
+  store.saveScheme(base);
 });

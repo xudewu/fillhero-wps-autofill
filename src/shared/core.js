@@ -260,6 +260,16 @@ function buildWritePlan(entries, scheme, dateMap) {
     }
     labelMap.set(key, r);
   }
+  // 数据源里的叫法可能与在线表不同：为主指标名补充别名映射（不覆盖已占用的名称）
+  for (const r of enabledRows) {
+    const rawAliases = Array.isArray(r.aliases)
+      ? r.aliases
+      : String(r.aliases || '').split(/[|,，;；]/);
+    for (const a of rawAliases) {
+      const key = normalizeLabel(a);
+      if (key && !labelMap.has(key)) labelMap.set(key, r);
+    }
+  }
 
   // 日期 -> 在线列；同一天只报一次错
   const dateMatchCache = new Map();

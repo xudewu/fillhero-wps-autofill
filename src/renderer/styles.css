@@ -1485,23 +1485,27 @@ a {
 
 .rows-table {
   width: 100%;
+  min-width: 700px;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;
+  table-layout: fixed;
 }
 
 .rows-table th {
   text-align: left;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--muted);
   font-weight: 700;
-  padding: 8px 8px;
+  padding: 8px 5px;
   border-bottom: 1px solid #e9eef7;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rows-table td {
-  padding: 7px 8px;
+  padding: 7px 5px;
   border-bottom: 1px solid #f0f3f9;
   vertical-align: middle;
 }
@@ -1515,19 +1519,23 @@ a {
 }
 
 .rows-table .col-check {
-  width: 36px;
+  width: 34px;
 }
 
 .rows-table .col-rowno {
-  width: 96px;
+  width: 66px;
 }
 
 .rows-table .col-type {
-  width: 108px;
+  width: 78px;
+}
+
+.rows-table .col-formula {
+  width: 150px;
 }
 
 .rows-table .col-del {
-  width: 40px;
+  width: 34px;
 }
 
 .check {
@@ -1553,11 +1561,61 @@ a {
 
 .rows-scroll {
   max-height: 330px;
-  overflow-y: auto;
+  overflow: auto;
 }
 
 .row-label-input {
   font-weight: 600;
+}
+
+.rules-help {
+  border: 1px solid #e7edf7;
+  border-radius: 10px;
+  background: #f8faff;
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+
+.rules-help summary {
+  cursor: pointer;
+  color: var(--primary-700, #1d4ed8);
+  font-weight: 600;
+  user-select: none;
+}
+
+.rules-help-body {
+  padding-top: 8px;
+  line-height: 1.7;
+  color: var(--text, #24324a);
+}
+
+.rules-help-body ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.rules-help-body code {
+  background: #eaf0fc;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.switch-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.switch-line input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .icon-btn {
@@ -1938,6 +1996,13 @@ a {
 }
 .pstat.red b {
   color: var(--red);
+}
+.pstat.violet {
+  background: var(--violet-soft, #f3eefe);
+  color: #6d28d9;
+}
+.pstat.violet b {
+  color: #6d28d9;
 }
 
 .mapping-box {

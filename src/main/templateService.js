@@ -19,6 +19,7 @@ const {
   valuesEqual,
 } = require('../shared/core');
 const { makeError, WpsError, sleep } = require('./wps');
+const { resolveSchemeRows, parseGenericGrid, computeDerivedCells } = require('../shared/rules');
 
 const TEMPLATE_SHEET = '填报数据';
 const GUIDE_SHEET = '填写说明';
@@ -107,9 +108,11 @@ function enumerateDates(startKey, endKey) {
  * ============================================================ */
 
 async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
-  const enabledRows = (scheme.rows || []).filter((r) => r.enabled !== false);
+  const allEnabled = (scheme.rows || []).filter((r) => r.enabled !== false);
+  const enabledRows = allEnabled.filter((r) => !String(r.formula || '').trim());
+  const derivedRows = allEnabled.filter((r) => String(r.formula || '').trim());
   if (!enabledRows.length) {
-    throw makeError('scheme', '这个方案还没有勾选要填的行，请先在「填表方案」里设置。');
+    throw makeError('scheme', '这个方案还没有勾选需要人工填写的指标行（公式自动计算的指标不需要手填），请先在「填表方案」里设置。');
   }
   const dates = enumerateDates(startDate, endDate || startDate);
   const total = dates.length * enabledRows.length;
@@ -209,7 +212,8 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
     ['工作表', scheme.worksheetName || '—'],
     ['填报日期', dates.length === 1 ? dates[0].key : `${dates[0].key} 至 ${dates[dates.length - 1].key}（共 ${dates.length} 天）`],
     ['包含指标', enabledRows.map((r) => r.label).join('、')],
-    ['数据行数', `${total} 行（${dates.length} 天 × ${enabledRows.length} 个指标）`],
+    ...(derivedRows.length ? [['自动计算指标', `${derivedRows.map((r) => r.label).join('、')}（由软件按公式自动写入，无需手填）`]] : []),
+    ['数据行数', `${total} 行（${dates.length} 天 × ${enabledRows.length} 个手填指标）`],
     ['生成时间', new Date().toLocaleString('zh-CN', { hour12: false })],
   ];
   let gr = 3;
@@ -244,7 +248,10 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
     '4. 数值为空的整行会被自动跳过；同一日期、同一指标不要重复填写，重复会提示错误。',
     '5. 数值支持千分位（1,234.56）、货币符号（¥1234）和百分号（12% 会写成 0.12）。',
     '6. 导入时软件会先读取在线表头、核对日期列并生成写入预览；确认后才会真正写入。',
-    '7. 如果在线表格里还没有对应日期的列，请先在线添加该日期列，或把模板里的日期改成已有日期。',
+    '7. 如果在线表格里还没有对应日期的列：方案开启「自动补日期列」时会由软件自动补上，否则请先在线添加该日期列，或把模板里的日期改成已有日期。',
+    ...(derivedRows.length
+      ? [`8. 「${derivedRows.map((r) => r.label).join('、')}」为公式自动计算指标，导入时由软件按方案公式自动算出并写入，无需在模板里填写。`]
+      : []),
   ];
   for (const text of rules) {
     gs.mergeCells(`A${gr}:B${gr}`);
@@ -265,6 +272,7 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
     totalRows: total,
     days: dates.length,
     metrics: enabledRows.length,
+    derivedCount: derivedRows.length,
     startDate: dates[0].key,
     endDate: dates[dates.length - 1].key,
   };
@@ -384,6 +392,90 @@ async function readTemplateMeta(filePath) {
   } catch (_) {
     return {};
   }
+}
+
+/** 解析 CSV（自动识别逗号/制表符，支持双引号转义）为二维文本数组 */
+function parseCsvGrid(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const firstLine = text.split(/\r?\n/, 1)[0] || '';
+  const delim = (firstLine.split('\t').length > firstLine.split(',').length) ? '\t' : ',';
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === delim) {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r') {
+      /* skip */
+    } else if (ch === '\n') {
+      row.push(cell.trim());
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell !== '' || row.length) { row.push(cell.trim()); rows.push(row); }
+  return rows;
+}
+
+/** 读取任意 .xlsx / .csv 数据源为二维文本数组（供通用布局识别） */
+async function readAnyDataGrid(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.csv' || ext === '.tsv') return parseCsvGrid(filePath);
+  if (ext !== '.xlsx') throw makeError('template', '仅支持 .xlsx 或 .csv 格式的数据文件。');
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.readFile(filePath);
+  } catch (_) {
+    throw makeError('template', '无法读取这个 Excel 文件，请确认文件未损坏且未加密。');
+  }
+  let ws = wb.getWorksheet(TEMPLATE_SHEET)
+    || wb.worksheets.find((w) => w && w.name && /填报|数据|汇总/i.test(w.name))
+    || wb.worksheets[0];
+  if (!ws) throw makeError('template', '数据文件里没有工作表。');
+  const rows = [];
+  const maxRow = Math.min(ws.rowCount || 1, 6000);
+  const maxCol = Math.min(ws.columnCount || 1, 80);
+  for (let r = 1; r <= maxRow; r++) {
+    const line = [];
+    for (let c = 1; c <= maxCol; c++) {
+      const v = plainValue(ws.getRow(r).getCell(c).value);
+      if (v instanceof Date) {
+        line.push(`${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`);
+      } else {
+        line.push(v === null || v === undefined ? '' : String(v).trim());
+      }
+    }
+    rows.push(line);
+  }
+  return rows;
+}
+
+function shiftDateKey(dateKeyStr, deltaDays) {
+  const m = String(dateKeyStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + deltaDays * 86400000;
+  const d = new Date(t);
+  return dateKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+/** 依据在线已有日期表头风格，为新日期列生成表头文本 */
+function formatDateHeaderForNewColumn(dateKeyStr, existingHeaders = []) {
+  const m = String(dateKeyStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dateKeyStr;
+  const monthDayStyle = (existingHeaders || []).some((h) => /^\d{1,2}\s*月\s*\d{1,2}\s*[日号]?$/.test(String(h || '').trim()));
+  return monthDayStyle ? `${Number(m[2])}月${Number(m[3])}日` : dateKeyStr;
 }
 
 /* ============================================================
@@ -628,18 +720,139 @@ class FillService {
     return map;
   }
 
-  async previewImport({ schemeId, filePath, skipExisting = false }) {
+  async _readOnlineLabels(online, scheme) {
+    const lCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
+    try {
+      const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
+        rowFrom: 0,
+        rowTo: Math.min(online.lastRow, 300),
+        colFrom: lCol - 1,
+        colTo: lCol - 1,
+      });
+      const seen = new Set();
+      const out = [];
+      for (const c of list || []) {
+        const raw = c.text !== '' ? c.text : c.original;
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text) continue;
+        const row = c.row + 1;
+        const k = `${row}:${text}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ row, label: text });
+      }
+      if (out.length) return out.sort((a, b) => a.row - b.row);
+    } catch (_) {
+      /* 读取失败时回退方案内已保存的指标行 */
+    }
+    return (scheme.rows || []).map((r) => ({ row: r.row, label: r.label }));
+  }
+
+  async _readPrevValuesByDate(online, dateKeys, dateMap, resolved) {
+    const hasPrevFormula = (this._currentSchemeRows || []).some((r) => /PREV(_RATIO)?\s*\(/i.test(String(r.formula || '')));
+    if (!hasPrevFormula) return new Map();
+    const result = new Map();
+    const rows = [...(resolved ? resolved.values() : [])].filter((r) => r.enabled && !r.formula).map((r) => r.row);
+    if (!rows.length) return result;
+    for (const dk of dateKeys) {
+      const prevKey = shiftDateKey(dk, -1);
+      const matches = matchDateColumns(prevKey, dateMap);
+      if (matches.length !== 1) continue;
+      const col = matches[0].col;
+      const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
+        rowFrom: Math.min(...rows) - 1,
+        rowTo: Math.max(...rows) - 1,
+        colFrom: col - 1,
+        colTo: col - 1,
+      }).catch(() => []);
+      const g = toGrid(list);
+      const m = new Map();
+      for (const row of rows) {
+        const c = g.get(`${row - 1}:${col - 1}`);
+        const raw = c ? (c.text !== '' ? c.text : c.original) : '';
+        const n = parseNumber(raw);
+        if (n !== null) m.set(row, n);
+      }
+      result.set(dk, m);
+    }
+    return result;
+  }
+
+  async previewImport({ schemeId, filePath, skipExisting = false, writeMode, sourceType = 'auto', grid = null }) {
     const scheme = this.store.getScheme(schemeId);
     if (!scheme) throw makeError('scheme', '找不到这个填表方案，请重新选择。');
-    const enabledRows = (scheme.rows || []).filter((r) => r.enabled !== false);
-    if (!enabledRows.length) throw makeError('scheme', '这个方案还没有勾选要填的行，请先到「填表方案」设置。');
+    const manualRows = (scheme.rows || []).filter((r) => r.enabled !== false && !String(r.formula || '').trim());
+    if (!manualRows.length) {
+      throw makeError('scheme', '这个方案还没有勾选需要人工填写的指标行（公式自动计算行无需手填），请先到「填表方案」设置。');
+    }
+    this._currentSchemeRows = scheme.rows || [];
 
     const online = await this._loadOnlineContext(scheme);
-    const parsed = await parseTemplateFile(filePath, { defaultYear: new Date().getFullYear() });
-    const dateMap = buildDateMap(online.dateColumns);
-    const plan = buildWritePlan(parsed.entries, scheme, dateMap);
+    const effectiveWriteMode = ['overwrite', 'skipExisting', 'onlyChanged'].includes(writeMode)
+      ? writeMode
+      : (skipExisting ? 'skipExisting' : (scheme.writeMode || 'overwrite'));
+    const skipExistingMode = effectiveWriteMode !== 'overwrite';
 
-    const issues = [...parsed.issues, ...plan.issues];
+    /* 1. 解析数据源：官方模板优先；任意 Excel/CSV 自动按宽表/长表布局识别 */
+    let parsed = null;
+    let layout = 'template';
+    if (sourceType === 'generic') {
+      const dataGrid = grid || await readAnyDataGrid(filePath);
+      const g = parseGenericGrid(dataGrid, { defaultYear: new Date().getFullYear() });
+      layout = g.layout;
+      parsed = { entries: g.entries, issues: g.issues, skipped: [], skippedBlank: g.skippedBlank, totalRows: (dataGrid || []).length };
+      if (layout === 'unknown') throw makeError('template', (g.issues[0] && g.issues[0].message) || '无法识别数据文件布局。');
+    } else {
+      try {
+        parsed = await parseTemplateFile(filePath, { defaultYear: new Date().getFullYear() });
+      } catch (err) {
+        if (sourceType !== 'auto') throw err;
+        const dataGrid = grid || await readAnyDataGrid(filePath);
+        const g = parseGenericGrid(dataGrid, { defaultYear: new Date().getFullYear() });
+        layout = g.layout;
+        parsed = { entries: g.entries, issues: g.issues, skipped: [], skippedBlank: g.skippedBlank, totalRows: (dataGrid || []).length };
+        if (layout === 'unknown') throw err;
+      }
+    }
+
+    /* 2. 按指标名 + 别名智能定位在线行（行号变动自动跟随） */
+    const onlineLabels = await this._readOnlineLabels(online, scheme);
+    const resolvedInfo = resolveSchemeRows(scheme.rows, onlineLabels, { matchMode: scheme.matchMode || 'label' });
+    const effectiveScheme = {
+      ...scheme,
+      rows: [...resolvedInfo.resolved.values()].filter((r) => r.enabled !== false),
+    };
+
+    /* 3. 在线缺少日期列时按方案配置自动补列（写表头由 executeImport 完成） */
+    let dateMap = buildDateMap(online.dateColumns);
+    const dateKeys = [...new Set(parsed.entries.map((e) => e.dateKey))].sort();
+    const newColumns = [];
+    if (scheme.autoAddDateColumn !== false) {
+      let nextCol = (online.lastCol || 0) + 2; // 0-based lastCol -> 1-based 新列
+      const existingHeaders = online.dateColumns.map((d) => d.header);
+      for (const dk of dateKeys) {
+        if (matchDateColumns(dk, dateMap).length === 0) {
+          const header = formatDateHeaderForNewColumn(dk, existingHeaders);
+          const [y, m, d] = dk.split('-').map(Number);
+          const col = nextCol++;
+          online.dateColumns.push({ col, header, parsed: { year: y, month: m, day: d, key: dk } });
+          newColumns.push({ row: Math.max(1, parseInt(scheme.headerRow, 10) || 1), col, header, date: dk });
+        }
+      }
+      if (newColumns.length) dateMap = buildDateMap(online.dateColumns);
+    }
+    const addedDates = new Set(newColumns.map((c) => c.date));
+
+    /* 4. 生成写计划 + 自动计算衍生指标 */
+    const plan = buildWritePlan(parsed.entries, effectiveScheme, dateMap);
+    const prevValuesByDate = await this._readPrevValuesByDate(online, dateKeys, dateMap, resolvedInfo.resolved);
+    const derived = computeDerivedCells(plan.cells, scheme.rows, resolvedInfo.resolved, new Map(), prevValuesByDate);
+
+    const issues = [
+      ...parsed.issues.filter((it) => !(it.type === 'date_missing' && addedDates.has(it.date))),
+      ...plan.issues,
+      ...derived.issues,
+    ];
     // 同一日期缺失/歧义只保留一条
     const seenIssue = new Set();
     const dedupedIssues = [];
@@ -650,18 +863,29 @@ class FillService {
       dedupedIssues.push(it);
     }
 
-    // 日期映射汇总（按模板中出现的日期排序）
-    const dateKeys = [...new Set(parsed.entries.map((e) => e.dateKey))].sort();
+    const seenRefs = new Map();
+    const cells = [];
+    for (const c of [...plan.cells, ...derived.cells]) {
+      if (seenRefs.has(c.cellRef)) {
+        dedupedIssues.push({ type: 'duplicate', templateRow: c.templateRow, message: `目标单元格 ${c.cellRef} 被多行数据重复指向（${seenRefs.get(c.cellRef)} 与 ${c.label}）` });
+        continue;
+      }
+      seenRefs.set(c.cellRef, c.label);
+      cells.push(c);
+    }
+
+    /* 5. 日期映射汇总（含自动补列标记） */
     const dateMappings = dateKeys.map((dk) => {
       const matches = matchDateColumns(dk, dateMap);
       return {
         date: dk,
         status: matches.length === 1 ? 'ok' : matches.length === 0 ? 'missing' : 'ambiguous',
+        autoCreated: addedDates.has(dk),
         cols: matches.map((m) => ({ col: m.col, letter: colLetter(m.col), header: m.header })),
       };
     });
 
-    const cells = plan.cells;
+    /* 6. 读取当前值并应用写入策略 */
     const currentMap = cells.length ? await this._readCellMap(online.fileId, online.sheet.sheetId, cells) : new Map();
     let overwriteCount = 0;
     let sameCount = 0;
@@ -671,8 +895,8 @@ class FillService {
       c.currentValue = cur;
       const same = cur !== '' && valuesEqual(c.value, cur, c.type);
       c.same = same;
-      // 「只填空白格」模式：在线单元格只要已有内容（无论是否相同），一律跳过不写入
-      c.skippedExisting = !!(skipExisting && cur.trim() !== '');
+      // 只填空白格 / 仅写变化：在线非空一律跳过
+      c.skippedExisting = !!(skipExistingMode && cur.trim() !== '');
       c.overwrite = !c.skippedExisting && cur.trim() !== '' && !same;
       if (c.skippedExisting) skipExistingCount++;
       if (c.overwrite) overwriteCount++;
@@ -682,8 +906,8 @@ class FillService {
     const canWrite = dedupedIssues.length === 0 && writeCells.length > 0;
     const cannotReason = dedupedIssues.length ? 'issues' : writeCells.length ? '' : (skipExistingCount > 0 && cells.length > 0 ? 'all_skipped' : 'no_data');
 
-    // 行标签核对（仅提示，不阻止写入）
-    const labelWarnings = [];
+    /* 7. 行标签核对（仅提示，不阻止写入） */
+    const labelWarnings = [...resolvedInfo.warnings];
     if (cells.length) {
       const rows = [...new Set(cells.map((c) => c.row))].sort((a, b) => a - b);
       const lCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
@@ -696,8 +920,8 @@ class FillService {
         });
         const g = toGrid(list);
         for (const r of rows) {
-          const def = enabledRows.find((x) => x.row === r);
-          if (!def) continue;
+          const def = effectiveScheme.rows.find((x) => x.row === r);
+          if (!def || def.formula) continue;
           const actual = gridText(g, r - 1, lCol - 1);
           if (normalizeLabel(actual) !== normalizeLabel(def.label)) {
             labelWarnings.push(
@@ -708,7 +932,7 @@ class FillService {
           }
         }
       } catch (_) {
-        // 标签核对失败不影响主流程
+        /* ignore */
       }
     }
 
@@ -717,9 +941,11 @@ class FillService {
       previewId,
       schemeId: scheme.id,
       schemeName: scheme.name,
-      fileName: path.basename(filePath),
-      filePath,
-      skipExisting: !!skipExisting,
+      fileName: path.basename(filePath || '数据源'),
+      filePath: filePath || '',
+      layout,
+      skipExisting: skipExistingMode,
+      writeMode: effectiveWriteMode,
       cannotReason,
       summary: {
         totalRows: parsed.totalRows,
@@ -730,12 +956,17 @@ class FillService {
         blankCount: parsed.skippedBlank,
         errorCount: dedupedIssues.length,
         uniqueDates: dateMappings.length,
+        derivedCount: derived.cells.length,
+        autoAddedColumnCount: newColumns.length,
+        rowCorrectionCount: resolvedInfo.corrections.length,
       },
       issues: dedupedIssues,
       dateMappings,
       cells,
-      skipped: parsed.skipped.slice(0, 200),
+      skipped: (parsed.skipped || []).slice(0, 200),
       labelWarnings,
+      rowCorrections: resolvedInfo.corrections,
+      newColumns,
       online: {
         fileId: online.fileId,
         worksheetName: online.sheet.name,
@@ -747,15 +978,18 @@ class FillService {
       createdAt: Date.now(),
     };
 
-    // 缓存预览计划，限制数量（只缓存实际需要写入的单元格）
     this.previewCache.set(previewId, {
       scheme,
       fileId: online.fileId,
       sheetId: online.sheet.sheetId,
       sheetName: online.sheet.name,
       linkUrl: scheme.linkUrl,
-      skipExisting: !!skipExisting,
+      writeMode: effectiveWriteMode,
+      skipExisting: skipExistingMode,
       skippedExistingCount: skipExistingCount,
+      newColumns,
+      derivedCount: derived.cells.length,
+      rowCorrections: resolvedInfo.corrections,
       cells: writeCells.map((c) => ({ ...c })),
       canWrite,
       cannotReason,
@@ -779,13 +1013,54 @@ class FillService {
     }
     const start = Date.now();
     const cells = plan.cells;
+    const newColumns = Array.isArray(plan.newColumns) ? plan.newColumns : [];
     if (typeof this.wps.setLink === 'function') this.wps.setLink(plan.linkUrl || '');
     await this.wps.ensureAccessToken();
 
     const failed = [];
+    const headerFailed = [];
     let authOrPermissionError = null;
+
+    /* 0. 自动新增日期列：先把日期表头写到在线表头行，再写数据 */
+    if (newColumns.length) {
+      const headerData = newColumns.map((nc) => {
+        let formula = String(nc.header);
+        if (/^[=+\-@]/.test(formula)) formula = `'${formula}`;
+        return {
+          op_type: 'cell_operation_type_formula',
+          row_from: nc.row - 1,
+          row_to: nc.row - 1,
+          col_from: nc.col - 1,
+          col_to: nc.col - 1,
+          formula,
+        };
+      });
+      try {
+        await this.wps.batchUpdate(plan.fileId, plan.sheetId, headerData);
+        await sleep(180);
+      } catch (err) {
+        const reason = err && err.message ? err.message : String(err);
+        for (const nc of newColumns) {
+          headerFailed.push({
+            cellRef: `${colLetter(nc.col)}${nc.row}`,
+            date: nc.date,
+            label: '自动补列日期表头',
+            reason,
+          });
+        }
+        if (err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission')) {
+          authOrPermissionError = err;
+          for (const c of cells) {
+            failed.push({ cellRef: c.cellRef, date: c.date, label: c.label, reason: err.message });
+          }
+        }
+      }
+    }
+
     const chunks = [];
-    for (let i = 0; i < cells.length; i += BATCH_SIZE) chunks.push(cells.slice(i, i + BATCH_SIZE));
+    if (!authOrPermissionError) {
+      for (let i = 0; i < cells.length; i += BATCH_SIZE) chunks.push(cells.slice(i, i + BATCH_SIZE));
+    }
 
     for (const chunk of chunks) {
       const rangeData = chunk.map((c) => {
@@ -864,17 +1139,24 @@ class FillService {
 
     const total = cells.length;
     const written = total - failed.length;
-    const success = failed.length === 0 && mismatches.length === 0;
+    const allFailures = [...headerFailed, ...failed];
+    const success = allFailures.length === 0 && mismatches.length === 0;
     const status = success ? 'success' : written > 0 ? 'partial' : 'failed';
+    const derivedCount = Number(plan.derivedCount || 0);
+    const rowCorrectionCount = Array.isArray(plan.rowCorrections) ? plan.rowCorrections.length : 0;
     const result = {
       success,
       status,
       total,
       written,
       verified,
-      failedCount: failed.length,
+      failedCount: allFailures.length,
       mismatchCount: mismatches.length,
-      failed: failed.slice(0, 50),
+      autoAddedColumnCount: newColumns.length,
+      derivedCount,
+      rowCorrectionCount,
+      writeMode: plan.writeMode,
+      failed: allFailures.slice(0, 50),
       mismatches: mismatches.slice(0, 50),
       durationMs: Date.now() - start,
       sheetName: plan.sheetName,
@@ -883,13 +1165,18 @@ class FillService {
       cells: cells.map((c) => ({ cellRef: c.cellRef, date: c.date, label: c.label, value: c.displayValue })),
     };
 
+    const extras = [];
+    if (newColumns.length) extras.push(`自动补日期列 ${newColumns.length} 列`);
+    if (derivedCount) extras.push(`公式衍生 ${derivedCount} 格`);
+    if (rowCorrectionCount) extras.push(`行号智能校正 ${rowCorrectionCount} 处`);
+    if (plan.skippedExistingCount) extras.push(`只填空白跳过 ${plan.skippedExistingCount} 格`);
     this.store.addHistory({
       type: 'write',
       status,
       schemeId: plan.scheme.id,
       schemeName: plan.scheme.name,
-      summary: `写入 ${written}/${total} 格，校验通过 ${verified} 格${mismatches.length ? `，${mismatches.length} 格回读不一致` : ''}${plan.skippedExistingCount ? `（只填空白：跳过已有值 ${plan.skippedExistingCount} 格）` : ''}`,
-      detail: failed.length ? failed[0].reason : mismatches.length ? `${mismatches[0].cellRef} 期望 ${mismatches[0].expected}，实际 ${mismatches[0].actual}` : `工作表「${plan.sheetName}」`,
+      summary: `写入 ${written}/${total} 格，校验通过 ${verified} 格${mismatches.length ? `，${mismatches.length} 格回读不一致` : ''}${extras.length ? `（${extras.join('，')}）` : ''}`,
+      detail: allFailures.length ? allFailures[0].reason : mismatches.length ? `${mismatches[0].cellRef} 期望 ${mismatches[0].expected}，实际 ${mismatches[0].actual}` : `工作表「${plan.sheetName}」`,
       count: total,
       verified,
     });

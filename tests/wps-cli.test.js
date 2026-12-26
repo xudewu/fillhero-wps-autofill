@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const { extractExeFromZip, buildDirectLoginUrl, mapCliError, cleanChildEnv } = require('../src/main/kdocsCli');
+const { extractExeFromZip, buildDirectLoginUrl, pickEmbeddedLoginUrl, mapCliError, cleanChildEnv } = require('../src/main/kdocsCli');
 const { Store } = require('../src/main/store');
 
 /** 构造一个只含 kdocs-cli.exe 的单文件 ZIP 用于纯本地测试 */
@@ -74,6 +74,15 @@ test('由官方授权引导链接生成直达 WPS 登录回调地址', () => {
       encodeURIComponent('https://api.wps.cn/office/v5/ai/skill_hub/users/callback?code=20a2d623-e207-c1f2-29dd-efa3e3a017f3')
   );
   assert.equal(buildDirectLoginUrl('https://example.com/other'), '');
+});
+
+test('内置授权窗口优先直达 WPS 扫码登录页，缺省回退官方引导页', () => {
+  assert.equal(
+    pickEmbeddedLoginUrl({ loginUrl: 'https://account.wps.cn/login?cb=x', authUrl: 'https://mcp-center.wps.cn/guide' }),
+    'https://account.wps.cn/login?cb=x'
+  );
+  assert.equal(pickEmbeddedLoginUrl({ authUrl: 'https://mcp-center.wps.cn/guide' }), 'https://mcp-center.wps.cn/guide');
+  assert.equal(pickEmbeddedLoginUrl({}), '');
 });
 
 test('子进程环境剔除代理变量避免本地失效代理端口干扰', () => {

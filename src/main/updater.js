@@ -2,8 +2,12 @@
 
 /**
  * 检查更新 / 自动更新。
- * 基于 electron-updater（GitHub Releases 作为更新源），状态机与 IO 解耦，便于单元测试。
+ * 检查源为 GitHub Releases；下载引擎默认走 fastDownload 多通道测速 + Range 并发加速，
+ * 未注入加速引擎时保留 electron-updater 原路径（兼容历史单元测试与降级场景）。
  */
+
+const path = require('path');
+const FD = require('./fastDownload');
 
 const UPDATE_FEED = {
   provider: 'github',
@@ -17,6 +21,16 @@ function releasePageUrl(feed = UPDATE_FEED) {
 
 function latestReleaseUrl(feed = UPDATE_FEED) {
   return `https://github.com/${feed.owner}/${feed.repo}/releases/latest`;
+}
+
+function compareVersions(a, b) {
+  const pa = String(a || '0').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
 }
 
 function normalizeNotes(notes) {
@@ -53,7 +67,22 @@ function classifyUpdateError(err) {
 }
 
 class UpdateManager {
-  constructor({ app, store, autoUpdater, onStatus, log, autoDelayMs = 6000, checkTimeoutMs = 30000, downloadStallMs = 120000, feed = UPDATE_FEED }) {
+  constructor({
+    app,
+    store,
+    autoUpdater,
+    onStatus,
+    log,
+    autoDelayMs = 6000,
+    checkTimeoutMs = 30000,
+    downloadStallMs = 120000,
+    feed = UPDATE_FEED,
+    fastDownloadImpl = null,
+    fastFetchImpl = null,
+    probeImpl = null,
+    installRunner = null,
+    downloadDir = '',
+  }) {
     this.app = app;
     this.store = store;
     this.autoUpdater = autoUpdater || null;
@@ -63,9 +92,17 @@ class UpdateManager {
     this.checkTimeoutMs = checkTimeoutMs;
     this.downloadStallMs = downloadStallMs;
     this.feed = feed;
+    this.fastDownloadImpl = fastDownloadImpl;
+    this.fastFetchImpl = fastFetchImpl;
+    this.probeImpl = probeImpl || FD.selectFastestSource;
+    this.installRunner = installRunner;
+    this.downloadDir = downloadDir;
     this.timer = null;
     this.stallTimer = null;
     this.bound = false;
+    this._availableInfo = null;
+    this._downloadedPath = '';
+    this._lastProbe = null;
     this.state = {
       status: 'idle',
       currentVersion: app.getVersion(),
@@ -82,6 +119,8 @@ class UpdateManager {
       manual: false,
       error: '',
       errorKind: '',
+      downloadSource: null,
+      downloadEngine: this.fastDownloadImpl ? 'multi-range' : 'electron-updater',
     };
   }
 
@@ -108,6 +147,11 @@ class UpdateManager {
       releaseUrl: releasePageUrl(this.feed),
       latestReleaseUrl: latestReleaseUrl(this.feed),
       feed: { provider: this.feed.provider, owner: this.feed.owner, repo: this.feed.repo },
+      net: this.store.getSettingsInternal().updateNet,
+      lastProbe: this._lastProbe,
+      downloadSource: this.state.downloadSource,
+      downloadEngine: this.state.downloadEngine,
+      downloadedFilePath: this._downloadedPath,
     };
   }
 
@@ -153,6 +197,7 @@ class UpdateManager {
     this._onAvailable = (info) => {
       const version = (info && info.version) || '';
       this.log(`update available ${version}`);
+      this._availableInfo = info || null;
       this._emit({
         status: 'available',
         version,
@@ -164,7 +209,7 @@ class UpdateManager {
         errorKind: '',
       });
       // 发现新版本后自动在后台下载
-      this._startDownload().catch(() => {});
+      this._startDownload(info).catch(() => {});
     };
     this._onNotAvailable = (info) => {
       this.log(`no update (latest=${(info && info.version) || 'unknown'})`);
@@ -232,7 +277,52 @@ class UpdateManager {
     }, this.downloadStallMs);
   }
 
-  async _startDownload() {
+  async _startDownload(info) {
+    const asset = info ? FD.extractExeAsset(info, this.feed) : null;
+    if (this.fastDownloadImpl && asset && asset.url) {
+      const net = this.store.getSettingsInternal().updateNet;
+      const version = (info && info.version) || this.state.version;
+      this._emit({ status: 'downloading', percent: 0, error: '', errorKind: '', version, downloadEngine: 'multi-range' });
+      this._resetStallTimer();
+      try {
+        const apiUrl = await FD.resolveApiAssetUrl(asset.url).catch(() => '');
+        const candidates = FD.buildCandidates(asset.url, net, apiUrl);
+        this.log(`fast download start mode=${net.mode} parts=${net.concurrency} candidates=${candidates.length}`);
+        const destDir = this.downloadDir
+          || (this.app && typeof this.app.getPath === 'function' ? this.app.getPath('userData') : require('os').tmpdir());
+        const destPath = path.join(destDir, 'pending', asset.fileName);
+        const res = await this.fastDownloadImpl({
+          assetUrl: asset.url,
+          destPath,
+          size: asset.size,
+          sha512: asset.sha512,
+          net,
+          candidates,
+          onProgress: (p) => this._onProgress(p),
+        });
+        this._clearStallTimer();
+        this._downloadedPath = res.path;
+        this.log(`fast download done source=${res.source && res.source.id} speed=${res.speedBps}B/s parts=${res.parts}`);
+        this._emit({
+          status: 'downloaded',
+          version,
+          percent: 100,
+          downloadedAt: Date.now(),
+          error: '',
+          errorKind: '',
+          downloadSource: res.source,
+          downloadEngine: res.engine,
+          bytesPerSecond: res.speedBps,
+          transferred: res.size,
+          total: res.size,
+        });
+        return res;
+      } catch (err) {
+        this._clearStallTimer();
+        if (this.state.status !== 'error') this._handleError(err);
+        return null;
+      }
+    }
     if (!this.autoUpdater) return;
     this._emit({ status: 'downloading', percent: 0 });
     this._resetStallTimer();
@@ -259,12 +349,45 @@ class UpdateManager {
     this._emit({ status: 'checking', manual, error: '', errorKind: '' });
     let timeout = null;
     try {
-      await Promise.race([
-        Promise.resolve(this.autoUpdater.checkForUpdates()),
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error('ETIMEDOUT check timeout')), this.checkTimeoutMs);
-        }),
-      ]);
+      // 优先用加速检查通道（可走镜像/代理读取 latest.yml），失败再回退 electron-updater
+      let fastDone = false;
+      if (this.fastFetchImpl && this.fastDownloadImpl) {
+        const latest = await Promise.race([
+          Promise.resolve(this.fastFetchImpl({ feed: this.feed, net: this.store.getSettingsInternal().updateNet })),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('ETIMEDOUT check timeout')), this.checkTimeoutMs);
+          }),
+        ]);
+        if (latest && latest.version) {
+          fastDone = true;
+          const cur = this.app.getVersion();
+          if (compareVersions(latest.version, cur) <= 0) {
+            this.log(`fast check no update (latest=${latest.version})`);
+            this._emit({ status: 'not-available', version: cur, checkedAt: Date.now(), percent: 0 });
+          } else {
+            const info = {
+              version: latest.version,
+              releaseName: `v${latest.version}`,
+              releaseNotes: '',
+              releaseDate: '',
+              files: [latest.asset],
+            };
+            this.log(`fast check update available ${latest.version}`);
+            this._availableInfo = info;
+            this._emit({ status: 'available', version: latest.version, releaseName: info.releaseName, percent: 0, error: '', errorKind: '' });
+            this._startDownload(info).catch(() => {});
+          }
+        }
+      }
+      if (!fastDone) {
+        if (timeout) { clearTimeout(timeout); timeout = null; }
+        await Promise.race([
+          Promise.resolve(this.autoUpdater.checkForUpdates()),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('ETIMEDOUT check timeout')), this.checkTimeoutMs);
+          }),
+        ]);
+      }
     } catch (err) {
       // 网络挂起超时或某些错误不会触发 error 事件，这里兜底
       if (this.state.status === 'checking') this._handleError(err);
@@ -278,13 +401,18 @@ class UpdateManager {
     if (!this.isEnabled()) return this.getState();
     if (this.state.status === 'downloading' || this.state.status === 'downloaded') return this.getState();
     if (this.state.status !== 'available' && this.state.status !== 'error') return this.getState();
-    await this._startDownload();
+    await this._startDownload(this._availableInfo);
     return this.getState();
   }
 
   install() {
     if (!this.isEnabled() || this.state.status !== 'downloaded') return false;
     try {
+      if (this.installRunner && this._downloadedPath) {
+        this.log('launch installer ' + this._downloadedPath);
+        this.installRunner(this._downloadedPath);
+        return true;
+      }
       this.log('quitAndInstall');
       this.autoUpdater.quitAndInstall(false, true);
       return true;
@@ -292,6 +420,52 @@ class UpdateManager {
       this._handleError(err);
       return false;
     }
+  }
+
+  /** 更新网络设置立即生效，并返回当前状态 */
+  setNetConfig(net) {
+    this.store.updateSettings({ updateNet: net });
+    this._lastProbe = null;
+    return this.getState();
+  }
+
+  /** 并发测速各候选通道，返回按速度排序的结果，供界面一键择优 */
+  async probeSources() {
+    const net = this.store.getSettingsInternal().updateNet;
+    let assetUrl = (this._availableInfo && FD.extractExeAsset(this._availableInfo, this.feed).url) || '';
+    if (!assetUrl) {
+      try {
+        const latest = this.fastFetchImpl
+          ? await this.fastFetchImpl({ feed: this.feed, net })
+          : await FD.fetchLatestRelease({ feed: this.feed, net });
+        if (latest && latest.asset) assetUrl = latest.asset.url;
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    if (!assetUrl) {
+      assetUrl = `https://github.com/${this.feed.owner}/${this.feed.repo}/releases/latest/download/fillhero-wps-autofill-setup-latest.exe`;
+    }
+    const apiUrl = await FD.resolveApiAssetUrl(assetUrl).catch(() => '');
+    // 测速始终展示全部候选通道，便于用户一键挑选最优镜像（不受当前选定模式限制）
+    const candidates = FD.buildCandidates(assetUrl, { ...net, mode: 'auto' }, apiUrl);
+    const sel = await this.probeImpl(candidates, { proxy: net.proxy, insecure: net.insecure });
+    this._lastProbe = {
+      at: Date.now(),
+      assetUrl,
+      best: sel.best || null,
+      results: (sel.results || []).map((r) => ({
+        id: r.id,
+        label: r.label,
+        url: r.url,
+        ok: !!r.ok,
+        speedBps: Number(r.speedBps) || 0,
+        bytes: Number(r.bytes) || 0,
+        durationMs: Number(r.durationMs) || 0,
+        error: r.error || '',
+      })),
+    };
+    return { net, ...this._lastProbe };
   }
 
   dispose() {
@@ -313,4 +487,4 @@ class UpdateManager {
   }
 }
 
-module.exports = { UpdateManager, UPDATE_FEED, releasePageUrl, latestReleaseUrl, classifyUpdateError, normalizeNotes };
+module.exports = { UpdateManager, UPDATE_FEED, releasePageUrl, latestReleaseUrl, classifyUpdateError, normalizeNotes, compareVersions };

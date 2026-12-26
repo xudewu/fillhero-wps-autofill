@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { buildSeedScheme } = require('../shared/seed');
+const { normalizeUpdateNet, DEFAULT_UPDATE_NET } = require('./fastDownload');
 
 const DEFAULT_SETTINGS = {
   apiBase: 'https://www.kdocs.cn',
@@ -12,6 +13,7 @@ const DEFAULT_SETTINGS = {
   watchFolder: '',
   watchEnabled: false,
   watchSkipExisting: true,
+  updateNet: { ...DEFAULT_UPDATE_NET },
 };
 
 function createCipher(safeStorage) {
@@ -89,6 +91,7 @@ class Store {
           watchFolder: typeof rawS.watchFolder === 'string' ? rawS.watchFolder.trim() : '',
           watchEnabled: rawS.watchEnabled === true,
           watchSkipExisting: rawS.watchSkipExisting !== false,
+          updateNet: normalizeUpdateNet(rawS.updateNet),
         };
         this.data = {
           ...def,
@@ -135,6 +138,7 @@ class Store {
       watchFolder: typeof s.watchFolder === 'string' ? s.watchFolder : '',
       watchEnabled: s.watchEnabled === true,
       watchSkipExisting: s.watchSkipExisting !== false,
+      updateNet: normalizeUpdateNet(s.updateNet),
     };
   }
 
@@ -147,6 +151,7 @@ class Store {
       watchFolder: typeof s.watchFolder === 'string' ? s.watchFolder : '',
       watchEnabled: s.watchEnabled === true,
       watchSkipExisting: s.watchSkipExisting !== false,
+      updateNet: normalizeUpdateNet(s.updateNet),
     };
   }
 
@@ -156,6 +161,9 @@ class Store {
     if (typeof patch.watchFolder === 'string') s.watchFolder = patch.watchFolder.trim();
     if (typeof patch.watchEnabled === 'boolean') s.watchEnabled = patch.watchEnabled;
     if (typeof patch.watchSkipExisting === 'boolean') s.watchSkipExisting = patch.watchSkipExisting;
+    if (patch.updateNet && typeof patch.updateNet === 'object') {
+      s.updateNet = normalizeUpdateNet({ ...s.updateNet, ...patch.updateNet });
+    }
     s.apiBase = DEFAULT_SETTINGS.apiBase;
     s.endpoints = null;
     this.save();
@@ -221,6 +229,10 @@ class Store {
             label: String(r.label || '').trim(),
             type: r.type === 'text' ? 'text' : 'number',
             enabled: r.enabled !== false,
+            aliases: Array.isArray(r.aliases)
+              ? r.aliases.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 8)
+              : String(r.aliases || '').split(/[|,，;；]/).map((a) => a.trim()).filter(Boolean).slice(0, 8),
+            formula: String(r.formula || '').trim().slice(0, 300),
           }))
           .filter((r) => r.row >= 1 && r.label)
       : [];
@@ -252,6 +264,9 @@ class Store {
       worksheetName: String(input.worksheetName || '').trim(),
       headerRow,
       labelCol,
+      matchMode: input.matchMode === 'row' ? 'row' : 'label',
+      writeMode: ['overwrite', 'skipExisting', 'onlyChanged'].includes(input.writeMode) ? input.writeMode : 'overwrite',
+      autoAddDateColumn: input.autoAddDateColumn !== false,
       dateColumns,
       rows,
       sheets,
