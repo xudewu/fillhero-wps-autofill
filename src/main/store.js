@@ -233,6 +233,7 @@ class Store {
               ? r.aliases.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 8)
               : String(r.aliases || '').split(/[|,，;；]/).map((a) => a.trim()).filter(Boolean).slice(0, 8),
             formula: String(r.formula || '').trim().slice(0, 300),
+            writeFormula: String(r.writeFormula || '').trim().slice(0, 300),
           }))
           .filter((r) => r.row >= 1 && r.label)
       : [];

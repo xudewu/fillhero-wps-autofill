@@ -93,6 +93,7 @@ function resolveSchemeRows(schemeRows, onlineLabels, { matchMode = 'label' } = {
       enabled: row.enabled !== false,
       aliases: names.slice(1),
       formula: String(row.formula || '').trim(),
+      writeFormula: String(row.writeFormula || '').trim(),
       matchedBy,
       onlineLabel: hit ? hit.label : '',
       correction: hit && Number(hit.row) !== Number(row.row) ? { from: Number(row.row), to: Number(hit.row), onlineLabel: hit.label } : null,

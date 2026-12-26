@@ -732,13 +732,15 @@ function renderSchemes() {
   const rowsHtml = rows.length
     ? rows.map((r, i) => {
         const isFormula = !!String(r.formula || '').trim();
+        const hasWriteFormula = !!String(r.writeFormula || '').trim();
         return `
         <tr class="${r.enabled === false ? 'disabled' : ''}">
           <td class="col-check"><label class="check"><input type="checkbox" data-change="row-enabled" data-index="${i}" ${r.enabled !== false ? 'checked' : ''}></label></td>
           <td class="col-rowno"><input type="number" min="1" class="input sm" data-bind="schemeDraft.rows.${i}.row" data-number="1" value="${esc(r.row)}" title="在线表格中的参考行号（从 1 开始）；智能匹配模式下会自动跟随行号变动"></td>
           <td><input type="text" class="input sm row-label-input" data-bind="schemeDraft.rows.${i}.label" value="${esc(r.label)}" placeholder="${isFormula ? '衍生指标名称' : '指标名称，需与在线表格一致'}"></td>
           <td><input type="text" class="input sm" data-bind="schemeDraft.rows.${i}.aliases" value="${esc(aliasText(r))}" placeholder="可选，如 营收,营业收入" title="数据源里叫法不同时，用逗号分隔多个别名"></td>
-          <td class="col-formula"><input type="text" class="input sm mono" data-bind="schemeDraft.rows.${i}.formula" value="${esc(r.formula || '')}" placeholder="${isFormula ? '如 SUM(R3,R4)' : '留空=手填；填公式=自动算'}" title="自动计算公式，填了公式就不需要在模板里手填"></td>
+          <td class="col-formula"><input type="text" class="input sm mono ${hasWriteFormula ? 'formula-active' : ''}" data-bind="schemeDraft.rows.${i}.writeFormula" value="${esc(r.writeFormula || '')}" placeholder="留空=填数值；如 {v}/1.06" title="写入公式：模板数值用 {v} 代入，把公式本身写入在线表格（如填 100、写 {v}/1.06 → 在线格为 =100/1.06）"></td>
+          <td class="col-formula"><input type="text" class="input sm mono" data-bind="schemeDraft.rows.${i}.formula" value="${esc(r.formula || '')}" placeholder="${isFormula ? '如 SUM(R3,R4)' : '留空=手填；填公式=算好结果'}" title="自动计算指标：由软件算出结果数字写入，无需手填（与「写入公式」不同）"></td>
           <td class="col-type">
             <select class="select sm" data-change="row-type" data-index="${i}">
               <option value="number" ${r.type !== 'text' ? 'selected' : ''}>数值</option>
@@ -848,12 +850,12 @@ function renderSchemes() {
         </div>
 
         <div class="editor-section">
-          <div class="editor-section-title"><span class="step-mini">3</span>指标行 · 别名与自动计算<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">别名用于适配不同叫法；填了公式的行自动计算、无需手填</span></div>
+          <div class="editor-section-title"><span class="step-mini">3</span>指标行 · 别名与公式<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">「写入公式」保留公式本身；「自动计算」由软件算好填结果（表格可左右滑动查看全部列）</span></div>
           ${rows.length ? `
           <div class="rows-wrap">
             <div class="rows-scroll">
               <table class="rows-table">
-                <thead><tr><th class="col-check"></th><th class="col-rowno">参考行号</th><th>指标名称</th><th>数据源别名（可选）</th><th class="col-formula">自动计算公式（可选）</th><th class="col-type">数据类型</th><th class="col-del"></th></tr></thead>
+                <thead><tr><th class="col-check"></th><th class="col-rowno">参考行号</th><th>指标名称</th><th>数据源别名（可选）</th><th class="col-formula">写入公式·保留公式</th><th class="col-formula">自动计算·填结果</th><th class="col-type">数据类型</th><th class="col-del"></th></tr></thead>
                 <tbody>${rowsHtml}</tbody>
               </table>
             </div>
@@ -861,23 +863,33 @@ function renderSchemes() {
           <div class="row between mt-8">
             <div class="row" style="gap:8px">
               <button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}添加手填行</button>
-              <button class="btn btn-ghost btn-sm" data-action="add-formula-row">${icon('plus')}添加公式自动计算行</button>
+              <button class="btn btn-ghost btn-sm" data-action="add-formula-row">${icon('plus')}添加自动计算行</button>
             </div>
-            <span class="muted" style="font-size:12px">已启用 <b style="color:var(--primary-700)">${enabledCount}</b> / ${rows.length} 行（其中公式行 ${rows.filter((r) => r.enabled !== false && String(r.formula || '').trim()).length} 行）</span>
+            <span class="muted" style="font-size:12px">已启用 <b style="color:var(--primary-700)">${enabledCount}</b> / ${rows.length} 行（写入公式 ${rows.filter((r) => r.enabled !== false && String(r.writeFormula || '').trim()).length} 行 · 自动计算 ${rows.filter((r) => r.enabled !== false && String(r.formula || '').trim()).length} 行）</span>
           </div>` : `
           <div class="banner info">${icon('info')}<div>还没有数据行。解析在线表格后会自动识别指标名称列里的行；也可以点击下方按钮手动添加。</div></div>
           <div class="mt-14"><button class="btn btn-ghost btn-sm" data-action="add-row">${icon('plus')}手动添加一行</button></div>`}
-          <details class="rules-help mt-8">
-            <summary>自动计算公式怎么用？点开看语法与例子</summary>
+          <details class="rules-help mt-8" ${rows.some((r) => String(r.writeFormula || '').trim()) ? 'open' : ''}>
+            <summary>公式怎么用？「写入公式」vs「自动计算」点开看例子</summary>
             <div class="rules-help-body">
-              <p>在「自动计算公式」里填表达式，导入数据时软件会按日期自动算好并写入在线表，<b>不需要在模板里手填</b>。</p>
+              <p><b>① 写入公式（保留公式，推荐给「100 → 100÷1.06」这类换算）：</b>模板里照常填原始数值，软件把数值代入公式，<b>把公式本身写进在线表格</b>，由在线表格计算显示。</p>
               <ul>
-                <li><b>引用同行其他指标</b>：<code>R3</code> 表示参考行号 3 那一行的数值；多指标相减如 <code>SUM(R3, R4) - R5</code>。</li>
-                <li><b>常用函数</b>：<code>SUM(...)</code> 求和、<code>AVG(...)</code> 平均、<code>MAX(...)</code> / <code>MIN(...)</code>、<code>DIFF(a, b)</code> 差、<code>RATIO(a, b)</code> 占比、<code>ROUND(x, n)</code> 四舍五入、<code>ABS(x)</code> 绝对值。</li>
-                <li><b>按上一日计算</b>：<code>PREV</code> 指本指标前一日的数值，<code>PREV_RATIO(R3)</code> 可用上一日其他指标做环比分母，例如 <code>ROUND((R3 - PREV) / PREV * 100, 2)</code> 自动算环比增幅（%）。</li>
-                <li><b>四则运算</b>：支持 <code>+ - * / ( )</code> 与数字常量，例如 <code>(R3 + R4) * 0.15</code>。</li>
+                <li>用 <code>{v}</code> 代表模板数值：填 <code>{v}/1.06</code>，模板填 100 → 在线格写入 <code>=100/1.06</code>；填 <code>{v}*1.06</code> → <code>=100*1.06</code>。也支持中文 <code>÷ ×</code> 和 <code>{值}</code>。</li>
+                <li>可套任意表格函数与多步运算：<code>ROUND({v}/1.06,2)</code>、<code>({v}-100)*0.15</code>、<code>IF({v}&gt;0,{v}/1.06,0)</code>。</li>
+                <li>也能直接写引用其他单元格的公式（不含 <code>{v}</code> 时原样写入）：<code>=C2/1.06</code>、<code>=SUM(C2:C5)</code>、<code>={v}+B2</code>。</li>
+                <li>占位符还有 <code>{row}</code>（目标行号）、<code>{col}</code>（目标列字母）、<code>{ref}</code>（目标单元格）、<code>{date}</code>（日期）。</li>
               </ul>
-              <p class="muted">提示：公式行只写计算值，不会出现在手填模板里，从源头省掉人工计算。</p>
+              <div class="preset-row"><span class="muted">点一下填入当前选中的「写入公式」输入框：</span>
+                <button class="quick-chip" data-action="preset-write-formula" data-value="{v}/1.06">{v}/1.06（÷1.06）</button>
+                <button class="quick-chip" data-action="preset-write-formula" data-value="{v}*1.06">{v}*1.06（×1.06）</button>
+                <button class="quick-chip" data-action="preset-write-formula" data-value="ROUND({v}/1.06,2)">ROUND({v}/1.06,2)</button>
+                <button class="quick-chip" data-action="preset-write-formula" data-value="{v}*100">{v}*100</button>
+              </div>
+              <p style="margin-top:10px"><b>② 自动计算（由软件算好填数字）：</b>填在「自动计算·填结果」列，软件按日期算出结果数字写入，<b>不出现在手填模板</b>，适合汇总/差额/环比等派生指标。</p>
+              <ul>
+                <li>用 <code>R3</code> 引用参考行号 3 的数值，如 <code>SUM(R3, R4) - R5</code>；支持 <code>SUM / AVG / MAX / MIN / DIFF / RATIO / ROUND / ABS / PREV / PREV_RATIO</code>。</li>
+                <li><code>PREV</code> 为本指标上一日值，如 <code>ROUND((R3 - PREV) / PREV * 100, 2)</code> 自动算环比增幅（%）。</li>
+              </ul>
             </div>
           </details>
         </div>
@@ -1096,6 +1108,7 @@ function renderPreview() {
   if (p.layout && p.layout !== 'template') autoBoxes.push(`识别数据源布局：<b>${esc(layoutNames[p.layout] || p.layout)}</b>`);
   if (s.rowCorrectionCount) autoBoxes.push(`按指标名/别名智能校正行号 <b>${s.rowCorrectionCount}</b> 处`);
   if (s.autoAddedColumnCount) autoBoxes.push(`为在线表自动补建日期列 <b>${s.autoAddedColumnCount}</b> 列（确认写入时同步写表头）`);
+  if (s.formulaCount) autoBoxes.push(`按方案「写入公式」把模板数值代入，写入公式本身 <b>${s.formulaCount}</b> 格（由在线表格计算）`);
   if (s.derivedCount) autoBoxes.push(`按方案公式自动算出衍生指标 <b>${s.derivedCount}</b> 格`);
   const autoHtml = autoBoxes.length
     ? `<div class="banner info mt-8">${icon('info')}<div>${autoBoxes.map((x) => `<div>${x}</div>`).join('')}</div></div>`
@@ -1120,14 +1133,18 @@ function renderPreview() {
         <thead><tr><th>模板行</th><th>日期</th><th>指标</th><th>目标单元格</th><th>当前值</th><th>将写入</th><th>状态</th></tr></thead>
         <tbody>${displayCells.map((c) => {
           const badge = c.skippedExisting ? '<span class="pill teal">跳过已有值</span>' : c.overwrite ? '<span class="pill amber">覆盖</span>' : c.same ? '<span class="pill teal">内容相同</span>' : '<span class="pill blue">新增</span>';
+          const isFormulaCell = c.type === 'formula';
+          const writeVal = isFormulaCell
+            ? `<span class="val-formula">${esc(c.displayValue)}</span>${c.formulaPreviewValue !== null && c.formulaPreviewValue !== undefined ? `<div class="formula-est">预计 ≈ ${esc(c.formulaPreviewValue)}</div>` : ''}`
+            : `<span class="val-new">${esc(c.displayValue)}</span>`;
           return `<tr>
             <td class="muted">第 ${c.templateRow} 行</td>
             <td class="cell-date">${esc(c.date)}</td>
             <td>${esc(c.label)}</td>
             <td><span class="cell-ref">${esc(c.cellRef)}</span></td>
             <td>${c.currentValue ? `<span class="val-cur">${esc(c.currentValue)}</span>` : '<span class="val-empty">空</span>'}</td>
-            <td><span class="val-new">${esc(c.displayValue)}</span></td>
-            <td>${badge}</td>
+            <td>${writeVal}</td>
+            <td>${isFormulaCell ? '<span class="pill violet">公式</span> ' : ''}${badge}</td>
           </tr>`;
         }).join('')}</tbody>
       </table></div>
@@ -1135,7 +1152,7 @@ function renderPreview() {
     : `<div class="empty-state" style="margin:0 24px 18px;padding:24px"><div class="empty-icon">${icon('table')}</div><h4>没有可写入的数据</h4><p>模板里的数值列都是空的，或者日期/指标没有通过校验。填写数值后重新导入即可。</p></div>`;
 
   const note = p.canWrite
-    ? `确认后将把 <b>${s.writeCount}</b> 个数值写入「<b>${esc(p.online.worksheetName)}</b>」${s.overwriteCount ? `，其中 <b style="color:var(--amber)">${s.overwriteCount}</b> 格已有内容将被覆盖` : '，不覆盖任何已有内容'}${s.skipExistingCount ? `（另按「只填空白格」跳过已有值 ${s.skipExistingCount} 格）` : ''}。写入后会逐格回读校验。`
+    ? `确认后将把 <b>${s.writeCount}</b> 个单元格写入「<b>${esc(p.online.worksheetName)}</b>」${s.formulaCount ? `（其中 <b>${s.formulaCount}</b> 格写入公式本身，由在线表格自动计算）` : ''}${s.overwriteCount ? `，其中 <b style="color:var(--amber)">${s.overwriteCount}</b> 格已有内容将被覆盖` : '，不覆盖任何已有内容'}${s.skipExistingCount ? `（另按「只填空白格」跳过已有值 ${s.skipExistingCount} 格）` : ''}。写入后会逐格回读校验。`
     : p.cannotReason === 'all_skipped'
       ? `「只填空白格」保护生效：目标单元格在线表里均已有数据（共 ${s.skipExistingCount} 格），本次<b>无需写入任何内容</b>，关闭预览即可。`
       : p.cannotReason === 'no_data'
@@ -1156,6 +1173,7 @@ function renderPreview() {
       <div class="pstat amber">覆盖 <b>${s.overwriteCount}</b> 格</div>
       ${s.sameCount ? `<div class="pstat">内容相同 <b>${s.sameCount}</b> 格</div>` : ''}
       ${s.skipExistingCount ? `<div class="pstat green">只填空白跳过 <b>${s.skipExistingCount}</b> 格</div>` : ''}
+      ${s.formulaCount ? `<div class="pstat violet">写入公式 <b>${s.formulaCount}</b> 格</div>` : ''}
       ${s.derivedCount ? `<div class="pstat violet">公式自动算 <b>${s.derivedCount}</b> 格</div>` : ''}
       ${s.autoAddedColumnCount ? `<div class="pstat violet">自动补列 <b>${s.autoAddedColumnCount}</b> 列</div>` : ''}
       <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
@@ -1741,6 +1759,7 @@ async function saveSchemeFlow() {
         ? r.aliases.map((a) => String(a || '').trim()).filter(Boolean)
         : String(r.aliases || '').split(/[|,，;；]/).map((a) => a.trim()).filter(Boolean),
       formula: String(r.formula || '').trim().slice(0, 300),
+      writeFormula: String(r.writeFormula || '').trim().slice(0, 300),
     })).filter((r) => r.row >= 1 && r.label);
     payload.matchMode = d.matchMode === 'row' ? 'row' : 'label';
     payload.writeMode = ['overwrite', 'skipExisting', 'onlyChanged'].includes(d.writeMode) ? d.writeMode : 'overwrite';
@@ -1828,7 +1847,7 @@ async function doWrite() {
     await refreshServerState();
     renderView();
     scrollToEl('result-card');
-    if (result.success) toast(`回填成功：写入 ${result.written} 格，回读校验通过 ${result.verified} 格。`, 'success');
+    if (result.success) toast(`回填成功：写入 ${result.written} 格${result.formulaCount ? `（含 ${result.formulaCount} 格公式）` : ''}，回读校验通过 ${result.verified} 格。`, 'success');
     else toast(`写入完成但存在问题：写入 ${result.written}/${result.total} 格，请查看结果详情。`, 'error');
   } catch (err) {
     state.wb.writing = false;
@@ -1877,6 +1896,13 @@ function handleBind(el) {
     setNested(state.updateNetDraft, path.slice('updateNetDraft.'.length), val);
   }
 }
+
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (el && el.dataset && /^schemeDraft\.rows\.\d+\.writeFormula$/.test(el.dataset.bind || '')) {
+    state._focusedWriteFormulaInput = el;
+  }
+});
 
 document.addEventListener('input', (e) => {
   const el = e.target;
@@ -2250,6 +2276,25 @@ const ACTIONS = {
     renderView();
     const inputs = document.querySelectorAll('.rows-table .row-label-input');
     if (inputs.length) inputs[inputs.length - 1].focus();
+  },
+
+  async 'preset-write-formula'(el) {
+    const val = String(el.dataset.value || '');
+    let input = state._focusedWriteFormulaInput;
+    if (!input || !input.isConnected || !/^schemeDraft\.rows\.\d+\.writeFormula$/.test(input.dataset.bind || '')) {
+      input = document.querySelector('.rows-table input[data-bind$=".writeFormula"]');
+    }
+    if (!input) {
+      toast('请先添加一行指标，再点快捷公式。', 'info');
+      return;
+    }
+    input.value = val;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    renderView();
+    const again = Array.from(document.querySelectorAll('.rows-table input[data-bind$=".writeFormula"]'))
+      .find((x) => x.dataset.bind === input.dataset.bind);
+    if (again) again.focus();
   },
 
   async 'remove-row'(el) {

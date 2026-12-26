@@ -1,6 +1,6 @@
 {
   "name": "fillhero-wps-autofill",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "填表侠 · WPS 自动填表助手：设置行、生成模板、导入数据、按日期自动回填金山文档在线表格",
   "main": "src/main/main.js",
   "author": "FillHero",
@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/core.test.js tests/flow.test.js tests/updater.test.js tests/wps-cli.test.js tests/v143.test.js tests/fast-download.test.js tests/rules.test.js",
+    "test": "node --test tests/core.test.js tests/flow.test.js tests/updater.test.js tests/wps-cli.test.js tests/v143.test.js tests/fast-download.test.js tests/rules.test.js tests/write-formula.test.js",
     "icon": "node scripts/make-icon.js",
     "dist": "node scripts/fetch-kdocs-cli.js && electron-builder --win nsis --x64 --publish never",
     "release": "node scripts/fetch-kdocs-cli.js && electron-builder --win nsis --x64 --publish always",

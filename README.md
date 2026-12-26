@@ -3,8 +3,8 @@
 把 Excel 里填好的数据，按日期自动填进**个人金山文档 / WPS 在线表格**的 Windows 桌面软件。
 
 - 仓库：<https://github.com/xudewu/fillhero-wps-autofill>
-- 当前版本：**v1.5.0**
-- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.5.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.5.0.exe`）
+- 当前版本：**v1.6.0**
+- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.6.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.6.0.exe`）
 - 下载最新版：<https://github.com/xudewu/fillhero-wps-autofill/releases/latest>
 
 > **开箱即用（个人版）**：不用企业 WPS、不用开放平台应用、不用新建脚本、不用复制代码、不用手动生成令牌。基于**金山文档官方 `kdocs-cli` 与官方表格接口**，个人账号 OAuth 授权一次即可长期使用。
@@ -63,6 +63,26 @@
 | **自动补缺失日期列** | 数据源里出现在线表还没有的日期时，自动按现有表头风格新增日期列表头并写入，不必先手工加列。 |
 | **任意 Excel / CSV 布局** | 除官方模板外，直接导入长表（日期/指标/数值）、宽表（首列指标其余列日期，或首列日期其余列指标）的 `.xlsx` / `.csv` / `.tsv`，软件自动识别布局。 |
 | **写入策略** | 方案级默认「覆盖更新 / 只填空白格 / 仅写有变化的值」，每次导入也可在工作台临时调整；预览里展示行号校正、公式衍生与自动补列数量，确认后才写入。 |
+
+### 2.4 写入公式：把公式本身填进在线表格（v1.6.0）
+
+有时并不想把算好的死数字写进在线表格，而是希望**保留公式让表格自己算**。例如模板里导出的是含税金额 `100`，但在线表格里要填 `=100/1.06`（除税），或 `=100*1.06`（加税）。
+
+在「填表方案 → 指标行」的 **「写入公式·保留公式」** 列填写公式模板即可（留空则照常写数值）：
+
+| 模板里填 | 写入公式 | 在线表格单元格实际写入 |
+| --- | --- | --- |
+| `100` | `{v}/1.06` 或 `{v}÷1.06` | `=100/1.06` |
+| `100` | `{v}*1.06` 或 `{v}×1.06` | `=100*1.06` |
+| `100` | `ROUND({v}/1.06,2)` | `=ROUND(100/1.06,2)` |
+| `100` | `({v}-100)*0.15` | `=(100-100)*0.15` |
+| `100` | `={v}+B2` | `=100+B2` |
+| 任意 | `=C2/1.06` / `=SUM(C2:C5)` | 原样写入公式 |
+
+- `{v}`（也可写 `{value}`、`{值}`、`{数值}`）代表模板该行的数值；另有 `{row}` 目标行号、`{col}` 目标列字母、`{ref}` 目标单元格、`{date}` 日期。
+- 不含 `{v}` 时整段按直接表格公式写入，可引用在线表格任意单元格；支持中文 `÷ ×` 与全角括号，自动补 `=` 前缀。
+- **与「自动计算·填结果」的区别**：「写入公式」把公式文本写进在线表格、由表格计算显示；「自动计算」则由软件算好**结果数字**再写入（适合 `SUM(R2,R3)`、环比等派生指标），且不出现在手填模板里。
+- 预览中会逐格标出「公式」标签、公式原文与（可本地计算时的）预计结果；写入后回读校验兼容「在线接口返回公式原文」和「返回计算结果」两种情况；非法公式会明确报错并阻止写入。
 
 ## 三、官方组件下载与自动更新
 
@@ -131,7 +151,7 @@ npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
 node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布
 ```
 
-目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
+目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
 
 ### 预置方案与隐私
 

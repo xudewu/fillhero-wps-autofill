@@ -20,6 +20,7 @@ const {
 } = require('../shared/core');
 const { makeError, WpsError, sleep } = require('./wps');
 const { resolveSchemeRows, parseGenericGrid, computeDerivedCells } = require('../shared/rules');
+const { verifyFormulaWrite } = require('../shared/writeFormula');
 
 const TEMPLATE_SHEET = '填报数据';
 const GUIDE_SHEET = '填写说明';
@@ -111,6 +112,7 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
   const allEnabled = (scheme.rows || []).filter((r) => r.enabled !== false);
   const enabledRows = allEnabled.filter((r) => !String(r.formula || '').trim());
   const derivedRows = allEnabled.filter((r) => String(r.formula || '').trim());
+  const writeFormulaRows = enabledRows.filter((r) => String(r.writeFormula || '').trim());
   if (!enabledRows.length) {
     throw makeError('scheme', '这个方案还没有勾选需要人工填写的指标行（公式自动计算的指标不需要手填），请先在「填表方案」里设置。');
   }
@@ -213,6 +215,7 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
     ['填报日期', dates.length === 1 ? dates[0].key : `${dates[0].key} 至 ${dates[dates.length - 1].key}（共 ${dates.length} 天）`],
     ['包含指标', enabledRows.map((r) => r.label).join('、')],
     ...(derivedRows.length ? [['自动计算指标', `${derivedRows.map((r) => r.label).join('、')}（由软件按公式自动写入，无需手填）`]] : []),
+    ...(writeFormulaRows.length ? [['写入公式换算', `${writeFormulaRows.map((r) => `${r.label}：${r.writeFormula}`).join('；')}（按模板数值代入公式写入在线表格）`]] : []),
     ['数据行数', `${total} 行（${dates.length} 天 × ${enabledRows.length} 个手填指标）`],
     ['生成时间', new Date().toLocaleString('zh-CN', { hour12: false })],
   ];
@@ -251,6 +254,9 @@ async function generateTemplateFile({ scheme, startDate, endDate, filePath }) {
     '7. 如果在线表格里还没有对应日期的列：方案开启「自动补日期列」时会由软件自动补上，否则请先在线添加该日期列，或把模板里的日期改成已有日期。',
     ...(derivedRows.length
       ? [`8. 「${derivedRows.map((r) => r.label).join('、')}」为公式自动计算指标，导入时由软件按方案公式自动算出并写入，无需在模板里填写。`]
+      : []),
+    ...(writeFormulaRows.length
+      ? [`${derivedRows.length ? 9 : 8}. 「${writeFormulaRows.map((r) => r.label).join('、')}」在模板里填写原始数值即可，导入时软件会把数值代入方案公式，把公式本身写入在线表格（如填 100、公式 {v}/1.06 → 写入 =100/1.06），由在线表格自动计算。`]
       : []),
   ];
   for (const text of rules) {
@@ -893,7 +899,9 @@ class FillService {
     for (const c of cells) {
       const cur = currentMap.get(c.cellRef) || '';
       c.currentValue = cur;
-      const same = cur !== '' && valuesEqual(c.value, cur, c.type);
+      const same = c.type === 'formula'
+        ? verifyFormulaWrite(c.value, cur).ok
+        : cur !== '' && valuesEqual(c.value, cur, c.type);
       c.same = same;
       // 只填空白格 / 仅写变化：在线非空一律跳过
       c.skippedExisting = !!(skipExistingMode && cur.trim() !== '');
@@ -957,6 +965,7 @@ class FillService {
         errorCount: dedupedIssues.length,
         uniqueDates: dateMappings.length,
         derivedCount: derived.cells.length,
+        formulaCount: cells.filter((c) => c.type === 'formula').length,
         autoAddedColumnCount: newColumns.length,
         rowCorrectionCount: resolvedInfo.corrections.length,
       },
@@ -989,6 +998,7 @@ class FillService {
       skippedExistingCount: skipExistingCount,
       newColumns,
       derivedCount: derived.cells.length,
+      formulaCount: cells.filter((c) => c.type === 'formula').length,
       rowCorrections: resolvedInfo.corrections,
       cells: writeCells.map((c) => ({ ...c })),
       canWrite,
@@ -1117,7 +1127,9 @@ class FillService {
         for (const c of cellsToVerify) {
           const actualRaw = actualMap.get(c.cellRef) || '';
           let ok;
-          if (c.type === 'text') {
+          if (c.type === 'formula') {
+            ok = verifyFormulaWrite(c.value, actualRaw).ok;
+          } else if (c.type === 'text') {
             const cleaned = normalizeText(actualRaw).replace(/^'(?=[=+\-@])/, '');
             ok = cleaned === String(c.value).trim();
           } else {
@@ -1143,6 +1155,7 @@ class FillService {
     const success = allFailures.length === 0 && mismatches.length === 0;
     const status = success ? 'success' : written > 0 ? 'partial' : 'failed';
     const derivedCount = Number(plan.derivedCount || 0);
+    const formulaCount = Number(plan.formulaCount || 0);
     const rowCorrectionCount = Array.isArray(plan.rowCorrections) ? plan.rowCorrections.length : 0;
     const result = {
       success,
@@ -1154,6 +1167,7 @@ class FillService {
       mismatchCount: mismatches.length,
       autoAddedColumnCount: newColumns.length,
       derivedCount,
+      formulaCount,
       rowCorrectionCount,
       writeMode: plan.writeMode,
       failed: allFailures.slice(0, 50),
@@ -1167,6 +1181,7 @@ class FillService {
 
     const extras = [];
     if (newColumns.length) extras.push(`自动补日期列 ${newColumns.length} 列`);
+    if (formulaCount) extras.push(`写入公式 ${formulaCount} 格`);
     if (derivedCount) extras.push(`公式衍生 ${derivedCount} 格`);
     if (rowCorrectionCount) extras.push(`行号智能校正 ${rowCorrectionCount} 处`);
     if (plan.skippedExistingCount) extras.push(`只填空白跳过 ${plan.skippedExistingCount} 格`);

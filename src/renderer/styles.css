@@ -1485,7 +1485,7 @@ a {
 
 .rows-table {
   width: 100%;
-  min-width: 700px;
+  min-width: 740px;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;
@@ -1523,11 +1523,11 @@ a {
 }
 
 .rows-table .col-rowno {
-  width: 66px;
+  width: 58px;
 }
 
 .rows-table .col-type {
-  width: 78px;
+  width: 72px;
 }
 
 .rows-table .col-formula {
@@ -1616,6 +1616,37 @@ a {
   height: 16px;
   accent-color: var(--primary);
   cursor: pointer;
+}
+
+.input.formula-active {
+  border-color: #8b5cf6;
+  background: #faf7ff;
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.val-formula {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #6d28d9;
+  background: #f3eefe;
+  border: 1px solid #e4d9ff;
+  border-radius: 6px;
+  padding: 2px 6px;
+  word-break: break-all;
+}
+
+.formula-est {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
 }
 
 .icon-btn {

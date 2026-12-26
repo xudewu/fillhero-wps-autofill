@@ -20,6 +20,7 @@ class MockOfficialBridge {
     this.tokenInvalid = false;
     this.forceUpdateError = false;
     this.forceBatchError = false;
+    this.formulaResultHook = null; // 测试用：模拟在线表格把公式存成计算结果
     this.updateRangeDataCalled = 0;
     this.batchUpdateCalled = 0;
     this.calls = [];
@@ -107,7 +108,10 @@ class MockOfficialBridge {
       for (const op of params.range_data) {
         assert.equal(op.op_type, 'cell_operation_type_formula');
         for (let r = op.row_from; r <= op.row_to; r++) {
-          for (let c = op.col_from; c <= op.col_to; c++) this.setCell(r + 1, c + 1, op.formula);
+          for (let c = op.col_from; c <= op.col_to; c++) {
+            const stored = this.formulaResultHook ? (this.formulaResultHook(op.formula) ?? op.formula) : op.formula;
+            this.setCell(r + 1, c + 1, stored);
+          }
         }
       }
       return {};
@@ -356,6 +360,71 @@ test('写入接口失败时返回失败且不误报成功', async () => {
 test('WpsError 类型契约保持兼容', () => {
   const e = makeError('auth', 'x');
   assert.ok(e instanceof WpsError);
+});
+
+test('v1.6.0：模板填 100、方案写 {v}/1.06 → 在线格写入公式 =100/1.06（保留公式而非结果）', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    rows: [
+      { row: 2, label: '指标A消耗', aliases: ['A消耗'], type: 'number', enabled: true, writeFormula: '{v}÷1.06' },
+      { row: 3, label: '指标A成交', aliases: ['A成交'], type: 'number', enabled: true, writeFormula: 'ROUND({v}*1.06,2)' },
+    ],
+  });
+  const csv = path.join(tmp, 'v160-formula.csv');
+  fs.writeFileSync(csv, '\uFEFF日期,指标,数值\n2026-12-24,A消耗,100\n2026-12-24,A成交,100\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, sourceType: 'generic' });
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.summary.errorCount, 0);
+  assert.equal(preview.summary.formulaCount, 2);
+  const c2 = preview.cells.find((c) => c.cellRef === 'D2');
+  const c3 = preview.cells.find((c) => c.cellRef === 'D3');
+  assert.equal(c2.type, 'formula');
+  assert.equal(c2.value, '=100/1.06');
+  assert.equal(c3.value, '=ROUND(100*1.06,2)');
+  assert.equal(c3.formulaPreviewValue, 106);
+
+  const res = await service.executeImport({ previewId: preview.previewId });
+  assert.equal(res.success, true);
+  assert.equal(res.formulaCount, 2);
+  assert.equal(mock.getCell(2, 4), '=100/1.06');
+  assert.equal(mock.getCell(3, 4), '=ROUND(100*1.06,2)');
+  assert.match(store.listHistory()[0].summary, /写入公式 2 格/);
+  store.saveScheme(base);
+});
+
+test('v1.6.0：在线表格把公式回读为计算结果时仍正确通过校验，非法公式阻止写入', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    rows: [{ row: 2, label: '指标A消耗', aliases: ['A消耗'], type: 'number', enabled: true, writeFormula: '{v}/1.06' }],
+  });
+  const csv = path.join(tmp, 'v160-computed.csv');
+  fs.writeFileSync(csv, '日期,指标,数值\n2026-12-25,A消耗,106\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, sourceType: 'generic' });
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.cells[0].value, '=106/1.06');
+  assert.equal(preview.cells[0].formulaPreviewValue, 100);
+
+  mock.formulaResultHook = (f) => (f === '=106/1.06' ? '100' : null);
+  try {
+    const res = await service.executeImport({ previewId: preview.previewId });
+    assert.equal(res.success, true);
+    assert.equal(res.verified, 1);
+    assert.equal(mock.getCell(2, 5), '100');
+  } finally {
+    mock.formulaResultHook = null;
+  }
+
+  // 非法写入公式：明确报错并阻止写入
+  store.saveScheme({ ...scheme, rows: [{ ...scheme.rows[0], writeFormula: '{v}/1.06 + ;' }] });
+  const bad = await service.previewImport({ schemeId: scheme.id, filePath: csv });
+  assert.equal(bad.canWrite, false);
+  assert.ok(bad.issues.some((i) => /写入公式无效/.test(i.message)));
+  await assert.rejects(() => service.executeImport({ previewId: bad.previewId }), /预览中仍有错误/);
+  store.saveScheme(base);
 });
 
 test('v1.5.0：通用 CSV 长表 + 别名 + 公式衍生 + 自动补日期列与执行写表头', async () => {

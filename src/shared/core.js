@@ -5,6 +5,8 @@
  * 主进程与自动化测试共用，不依赖 Electron。
  */
 
+const { applyWriteFormula } = require('./writeFormula');
+
 const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
 
 function pad2(n) {
@@ -308,8 +310,10 @@ function buildWritePlan(entries, scheme, dateMap) {
       issues.push({ type: 'duplicate', templateRow: e.templateRow, message: `模板第 ${e.templateRow} 行与第 ${seenCells.get(ref)} 行重复：都是 ${e.dateKey} 的「${rowDef.label}」（${ref}）` });
       continue;
     }
+    const writeFormulaTemplate = String(rowDef.writeFormula || '').trim();
+    const wantsFormula = !!writeFormulaTemplate;
     let value;
-    if (rowDef.type === 'text') {
+    if (rowDef.type === 'text' && !wantsFormula) {
       value = String(e.rawValue ?? '').trim();
       if (!value) {
         issues.push({ type: 'value_missing', templateRow: e.templateRow, message: `模板第 ${e.templateRow} 行（${rowDef.label}）缺少文本内容` });
@@ -318,7 +322,22 @@ function buildWritePlan(entries, scheme, dateMap) {
     } else {
       value = parseNumber(e.rawValue);
       if (value === null) {
-        issues.push({ type: 'value_invalid', templateRow: e.templateRow, message: `模板第 ${e.templateRow} 行（${rowDef.label}）的数值「${String(e.rawValue)}」无法识别` });
+        issues.push({ type: 'value_invalid', templateRow: e.templateRow, message: `模板第 ${e.templateRow} 行（${rowDef.label}）的数值「${String(e.rawValue)}」无法识别${wantsFormula ? '，无法代入写入公式' : ''}` });
+        continue;
+      }
+    }
+    let formulaInfo = null;
+    if (wantsFormula) {
+      formulaInfo = applyWriteFormula(writeFormulaTemplate, {
+        rawValue: e.rawValue,
+        value,
+        row: rowDef.row,
+        col,
+        date: e.dateKey,
+        cellRef: ref,
+      });
+      if (!formulaInfo.ok) {
+        issues.push({ type: 'formula_template', templateRow: e.templateRow, message: `模板第 ${e.templateRow} 行（${rowDef.label}）：${formulaInfo.error}` });
         continue;
       }
     }
@@ -331,9 +350,12 @@ function buildWritePlan(entries, scheme, dateMap) {
       col,
       letter: colLetter(col),
       cellRef: ref,
-      value,
-      type: rowDef.type === 'text' ? 'text' : 'number',
-      displayValue: String(value),
+      value: formulaInfo ? formulaInfo.formula : value,
+      numericValue: formulaInfo ? value : undefined,
+      type: formulaInfo ? 'formula' : (rowDef.type === 'text' ? 'text' : 'number'),
+      displayValue: formulaInfo ? formulaInfo.formula : String(value),
+      formulaPreviewValue: formulaInfo ? formulaInfo.previewValue : null,
+      writeFormulaTemplate: wantsFormula ? writeFormulaTemplate : '',
       currentValue: '',
       overwrite: false,
     });
