@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { buildSeedScheme } = require('../shared/seed');
+const { normalizeStyleSpec } = require('../shared/styleSpec');
 const { normalizeUpdateNet, DEFAULT_UPDATE_NET } = require('./fastDownload');
 
 const DEFAULT_SETTINGS = {
@@ -268,6 +269,7 @@ class Store {
       matchMode: input.matchMode === 'row' ? 'row' : 'label',
       writeMode: ['overwrite', 'skipExisting', 'onlyChanged'].includes(input.writeMode) ? input.writeMode : 'overwrite',
       autoAddDateColumn: input.autoAddDateColumn !== false,
+      styleSpec: normalizeStyleSpec(input.styleSpec),
       dateColumns,
       rows,
       sheets,

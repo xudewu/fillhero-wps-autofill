@@ -1618,6 +1618,44 @@ a {
   cursor: pointer;
 }
 
+.style-panel {
+  border: 1px solid #dfe8f7;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfcff 0%, #f6f9ff 100%);
+  padding: 12px 14px 14px;
+}
+
+.style-panel-head {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #e7edf7;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.style-panel .form-grid {
+  gap: 10px 12px;
+}
+
+.style-panel .field label {
+  margin-bottom: 3px;
+}
+
+.style-color {
+  width: 34px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--border, #dbe3f0);
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.style-preset-bar {
+  padding-top: 4px;
+}
+
 .input.formula-active {
   border-color: #8b5cf6;
   background: #faf7ff;

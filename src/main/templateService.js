@@ -20,6 +20,7 @@ const {
 } = require('../shared/core');
 const { makeError, WpsError, sleep } = require('./wps');
 const { resolveSchemeRows, parseGenericGrid, computeDerivedCells } = require('../shared/rules');
+const { normalizeStyleSpec, hasStyleEffect, describeStyleSpec, buildFormatOps } = require('../shared/styleSpec');
 const { verifyFormulaWrite } = require('../shared/writeFormula');
 
 const TEMPLATE_SHEET = '填报数据';
@@ -911,6 +912,10 @@ class FillService {
       if (c.same && !c.skippedExisting) sameCount++;
     }
     const writeCells = cells.filter((c) => !c.skippedExisting);
+    const styleSpec = normalizeStyleSpec(scheme.styleSpec);
+    const styleEnabled = hasStyleEffect(styleSpec);
+    const styleSummary = describeStyleSpec(styleSpec);
+    const styleInfo = styleEnabled ? buildFormatOps(writeCells, styleSpec) : { ops: [], cellCount: 0 };
     const canWrite = dedupedIssues.length === 0 && writeCells.length > 0;
     const cannotReason = dedupedIssues.length ? 'issues' : writeCells.length ? '' : (skipExistingCount > 0 && cells.length > 0 ? 'all_skipped' : 'no_data');
 
@@ -968,6 +973,14 @@ class FillService {
         formulaCount: cells.filter((c) => c.type === 'formula').length,
         autoAddedColumnCount: newColumns.length,
         rowCorrectionCount: resolvedInfo.corrections.length,
+        styleCount: styleInfo.cellCount,
+        styleForceReplace: styleSpec.forceReplace,
+      },
+      style: {
+        enabled: styleEnabled,
+        summary: styleSummary,
+        forceReplace: styleSpec.forceReplace,
+        spec: styleSpec,
       },
       issues: dedupedIssues,
       dateMappings,
@@ -1000,6 +1013,9 @@ class FillService {
       derivedCount: derived.cells.length,
       formulaCount: cells.filter((c) => c.type === 'formula').length,
       rowCorrections: resolvedInfo.corrections,
+      styleSpec,
+      styleSummary,
+      styleCellCount: styleInfo.cellCount,
       cells: writeCells.map((c) => ({ ...c })),
       canWrite,
       cannotReason,
@@ -1149,9 +1165,30 @@ class FillService {
       }
     }
 
+    /* 强制样式与数字格式：数据写入后对目标格应用 format 操作 */
+    let styleAppliedCount = 0;
+    const styleFailed = [];
+    const fmtSpec = normalizeStyleSpec(plan.styleSpec);
+    const fmtInfo = buildFormatOps(cells, fmtSpec);
+    if (fmtInfo.ops.length) {
+      const fmtChunks = [];
+      for (let i = 0; i < fmtInfo.ops.length; i += BATCH_SIZE) fmtChunks.push(fmtInfo.ops.slice(i, i + BATCH_SIZE));
+      for (const chunk of fmtChunks) {
+        try {
+          await this.wps.batchFormat(plan.fileId, plan.sheetId, chunk);
+          styleAppliedCount += chunk.reduce((n, op) => n + (op.col_to - op.col_from + 1), 0);
+        } catch (err) {
+          const reason = err && err.message ? err.message : String(err);
+          styleFailed.push({ cellRef: `样式区间${chunk[0].row_from + 1}行`, reason });
+          if (err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission')) break;
+        }
+        await sleep(180);
+      }
+    }
+
     const total = cells.length;
     const written = total - failed.length;
-    const allFailures = [...headerFailed, ...failed];
+    const allFailures = [...headerFailed, ...failed, ...styleFailed];
     const success = allFailures.length === 0 && mismatches.length === 0;
     const status = success ? 'success' : written > 0 ? 'partial' : 'failed';
     const derivedCount = Number(plan.derivedCount || 0);
@@ -1169,6 +1206,9 @@ class FillService {
       derivedCount,
       formulaCount,
       rowCorrectionCount,
+      styleAppliedCount,
+      styleFailedCount: styleFailed.length,
+      styleSummary: plan.styleSummary || '',
       writeMode: plan.writeMode,
       failed: allFailures.slice(0, 50),
       mismatches: mismatches.slice(0, 50),
@@ -1184,6 +1224,7 @@ class FillService {
     if (formulaCount) extras.push(`写入公式 ${formulaCount} 格`);
     if (derivedCount) extras.push(`公式衍生 ${derivedCount} 格`);
     if (rowCorrectionCount) extras.push(`行号智能校正 ${rowCorrectionCount} 处`);
+    if (styleAppliedCount) extras.push(`强制样式 ${styleAppliedCount} 格${plan.styleSummary ? `（${plan.styleSummary}）` : ''}`);
     if (plan.skippedExistingCount) extras.push(`只填空白跳过 ${plan.skippedExistingCount} 格`);
     this.store.addHistory({
       type: 'write',

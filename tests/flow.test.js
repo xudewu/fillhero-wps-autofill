@@ -11,6 +11,7 @@ const { Store } = require('../src/main/store');
 const { WpsClient, WpsError, makeError } = require('../src/main/wps');
 const { FillService, analyzeScheme, generateTemplateFile, parseTemplateFile } = require('../src/main/templateService');
 const { buildExampleScheme } = require('../src/shared/seed');
+const { hexToArgbInt } = require('../src/shared/styleSpec');
 
 /** 模拟金山文档官方 kdocs-cli 工具接口（sheet.get_* / sheet.range_data_batch_update 等） */
 class MockOfficialBridge {
@@ -23,6 +24,8 @@ class MockOfficialBridge {
     this.formulaResultHook = null; // 测试用：模拟在线表格把公式存成计算结果
     this.updateRangeDataCalled = 0;
     this.batchUpdateCalled = 0;
+    this.formatOps = [];
+    this.forceFormatError = false;
     this.calls = [];
     this.setCell(1, 2, '12月22日');
     this.setCell(1, 3, '12月23日');
@@ -106,6 +109,11 @@ class MockOfficialBridge {
       if (this.forceBatchError) throw makeError('api', 'batch update unsupported', { code: 400100 });
       if (this.forceUpdateError) throw makeError('api', 'mock update failure');
       for (const op of params.range_data) {
+        if (op.op_type === 'cell_operation_type_format') {
+          if (this.forceFormatError) throw makeError('api', 'mock format failure');
+          this.formatOps.push(op);
+          continue;
+        }
         assert.equal(op.op_type, 'cell_operation_type_formula');
         for (let r = op.row_from; r <= op.row_to; r++) {
           for (let c = op.col_from; c <= op.col_to; c++) {
@@ -120,6 +128,11 @@ class MockOfficialBridge {
       this.updateRangeDataCalled++;
       if (this.forceUpdateError) throw makeError('api', 'mock update failure');
       for (const op of params.rangeData) {
+        if (op.opType === 'format') {
+          if (this.forceFormatError) throw makeError('api', 'mock format failure');
+          this.formatOps.push(op);
+          continue;
+        }
         assert.equal(op.opType, 'formula');
         this.setCell(op.rowFrom + 1, op.colFrom + 1, op.formula);
       }
@@ -501,5 +514,103 @@ test('v1.5.0：行号智能校正与只填空白格策略协同生效', async ()
   assert.equal(mock.getCell(2, 3), c2Before); // 已有值保持不变
   assert.equal(mock.getCell(4, 3), '22');
 
+  store.saveScheme(base);
+});
+
+test('v1.7.0：强制样式与数字格式在预览和执行中生效', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    styleSpec: {
+      enabled: true,
+      forceReplace: true,
+      fontName: '微软雅黑',
+      fontSize: 11,
+      bold: 'on',
+      underline: 'on',
+      fontColor: '#FF0000',
+      fillColor: '#FFF2CC',
+      decimals: 2,
+      thousands: true,
+      alignH: 'right',
+      wrap: 'on',
+    },
+  });
+  const csv = path.join(tmp, 'v170-style.csv');
+  fs.writeFileSync(csv, '日期,指标,数值\n2026-12-24,指标A消耗,100\n2026-12-24,指标A成交,30\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, sourceType: 'generic' });
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.summary.styleCount, 2);
+  assert.equal(preview.style.enabled, true);
+  assert.match(preview.style.summary, /微软雅黑/);
+  assert.match(preview.style.summary, /#,##0\.00/);
+
+  mock.formatOps.length = 0;
+  const res = await service.executeImport({ previewId: preview.previewId });
+  assert.equal(res.success, true);
+  assert.equal(res.styleAppliedCount, 2);
+  assert.equal(res.styleFailedCount, 0);
+  assert.equal(mock.formatOps.length, 2); // 两行各一个连续列区间
+  assert.deepEqual(mock.formatOps.map((o) => o.row_from), [1, 2]);
+  for (const op of mock.formatOps) {
+    assert.equal(op.op_type, 'cell_operation_type_format');
+    assert.equal(op.col_from, 3);
+    assert.equal(op.col_to, 3);
+    assert.equal(op.xf.font.name, '微软雅黑');
+    assert.equal(op.xf.font.dy_height, 220);
+    assert.equal(op.xf.font.bls, true);
+    assert.equal(op.xf.font.uls, 1);
+    assert.equal(op.xf.font.color.value, hexToArgbInt('#FF0000'));
+    assert.equal(op.xf.numfmt, '#,##0.00');
+    assert.equal(op.xf.fill.back.value, hexToArgbInt('#FFF2CC'));
+    assert.equal(op.xf.alc_h, 3);
+    assert.equal(op.xf.wrap, true);
+  }
+  assert.match(store.listHistory()[0].summary, /强制样式 2 格/);
+
+  store.saveScheme(base);
+});
+
+test('v1.7.0：不勾选强制替换时仅空白格应用样式；样式失败不影响数据写入', async () => {
+  const base = store.getScheme('seed-example');
+  const scheme = store.saveScheme({
+    ...base,
+    styleSpec: { enabled: true, forceReplace: false, decimals: 1, bold: 'off' },
+  });
+  const csv = path.join(tmp, 'v170-style-blank.csv');
+  fs.writeFileSync(csv, '日期,指标,数值\n2026-12-23,指标A消耗,111\n2026-12-26,指标A消耗,222\n', 'utf8');
+
+  const preview = await service.previewImport({ schemeId: scheme.id, filePath: csv, sourceType: 'generic' });
+  assert.equal(preview.canWrite, true);
+  assert.equal(preview.summary.styleCount, 1); // C2 已有 999，仅 F2 空白格应用样式
+  mock.formatOps.length = 0;
+  const res = await service.executeImport({ previewId: preview.previewId });
+  assert.equal(res.success, true);
+  assert.equal(res.styleAppliedCount, 1);
+  assert.equal(mock.formatOps.length, 1);
+  assert.equal(mock.formatOps[0].row_from, 1);
+  assert.equal(mock.formatOps[0].col_from, 5);
+  assert.equal(mock.formatOps[0].xf.numfmt, '0.0');
+  assert.equal(mock.formatOps[0].xf.font.bls, false);
+
+  const scheme2 = store.saveScheme({
+    ...base,
+    styleSpec: { enabled: true, forceReplace: true, decimals: 2 },
+  });
+  const csv2 = path.join(tmp, 'v170-style-fail.csv');
+  fs.writeFileSync(csv2, '日期,指标,数值\n2026-12-25,指标A消耗,333\n', 'utf8');
+  const p2 = await service.previewImport({ schemeId: scheme2.id, filePath: csv2, sourceType: 'generic' });
+  mock.forceFormatError = true;
+  try {
+    const r2 = await service.executeImport({ previewId: p2.previewId });
+    assert.equal(r2.written, 1);
+    assert.equal(r2.styleAppliedCount, 0);
+    assert.equal(r2.styleFailedCount, 1);
+    assert.equal(r2.status, 'partial');
+    assert.equal(mock.getCell(2, 5), '333');
+  } finally {
+    mock.forceFormatError = false;
+  }
   store.saveScheme(base);
 });

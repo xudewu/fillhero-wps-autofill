@@ -3,6 +3,27 @@
 const { parseLinkId } = require('../shared/core');
 const { WpsError, makeError, sleep } = require('./errors');
 
+const XF_KEY_CAMEL = {
+  dy_height: 'dyHeight',
+  alc_h: 'alcH',
+  alc_v: 'alcV',
+  shrink_to_fit: 'shrinkToFit',
+  reading_order: 'readingOrder',
+  theme_font: 'themeFont',
+  char_set: 'charSet',
+  mask_cats_font: 'maskCatsFont',
+};
+
+function camelizeXf(xf) {
+  if (!xf || typeof xf !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(xf)) {
+    const nk = XF_KEY_CAMEL[k] || k;
+    out[nk] = v && typeof v === 'object' && !Array.isArray(v) ? camelizeXf(v) : v;
+  }
+  return out;
+}
+
 /**
  * 基于金山文档官方工具接口（kdocs-cli）的表格客户端。
  * 保持与 templateService 一致的契约：
@@ -177,6 +198,60 @@ class WpsClient {
         original: orig,
       };
     });
+  }
+
+  /** 批量设置单元格样式/数字格式：官方 cell_operation_type_format + xf，必要时回退 update_range_data */
+  async batchFormat(fileId, worksheetId, formatOps, linkUrl) {
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const wsId = Number(worksheetId);
+    const list = Array.isArray(formatOps) ? formatOps : [];
+    if (!list.length) return { ok: true, formatted: 0 };
+
+    const snakeOps = list.map((it) => {
+      const rowFrom = Number(it.row_from !== undefined ? it.row_from : it.rowFrom !== undefined ? it.rowFrom : it.row);
+      const rowTo = Number(it.row_to !== undefined ? it.row_to : it.rowTo !== undefined ? it.rowTo : rowFrom);
+      const colFrom = Number(it.col_from !== undefined ? it.col_from : it.colFrom !== undefined ? it.colFrom : it.col);
+      const colTo = Number(it.col_to !== undefined ? it.col_to : it.colTo !== undefined ? it.colTo : colFrom);
+      return {
+        op_type: 'cell_operation_type_format',
+        row_from: rowFrom,
+        row_to: rowTo,
+        col_from: colFrom,
+        col_to: colTo,
+        xf: it.xf || {},
+      };
+    });
+
+    try {
+      await this._transport('sheet.range_data_batch_update', {
+        file_id: realFileId,
+        worksheet_id: wsId,
+        range_data: snakeOps,
+      });
+      return { ok: true, formatted: snakeOps.length };
+    } catch (err) {
+      if (err && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate')) throw err;
+      const camelOps = snakeOps.map((o) => ({
+        opType: 'format',
+        rowFrom: o.row_from,
+        rowTo: o.row_to,
+        colFrom: o.col_from,
+        colTo: o.col_to,
+        xf: camelizeXf(o.xf),
+      }));
+      try {
+        await this._transport('sheet.update_range_data', {
+          file_id: realFileId,
+          worksheet_id: wsId,
+          rangeData: camelOps,
+        });
+        return { ok: true, formatted: camelOps.length };
+      } catch (fallbackErr) {
+        throw fallbackErr || err;
+      }
+    }
   }
 
   async batchUpdate(fileId, worksheetId, rangeData, linkUrl) {

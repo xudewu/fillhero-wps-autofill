@@ -254,8 +254,28 @@ function syncSettingsDraft() {
   state.settingsDirty = false;
 }
 
+const STYLE_FONTS = ['微软雅黑', '等线', '宋体', '黑体', '楷体', '仿宋', 'Arial', 'Calibri', 'Times New Roman'];
+const STYLE_SIZES = [9, 10, 11, 12, 14, 16, 18, 20, 24];
+const DEFAULT_STYLE = {
+  enabled: false, forceReplace: true, fontName: '', fontSize: 0,
+  bold: '', italic: '', underline: '', strikeout: '',
+  fontColor: '', fillColor: '', decimals: null, thousands: false, percent: false,
+  customNumFmt: '', alignH: '', alignV: '', wrap: '',
+};
+
+function styleSpecOf(d) {
+  return Object.assign({}, DEFAULT_STYLE, (d && d.styleSpec) || {});
+}
+
+function triOptions(current, onLabel, offLabel) {
+  return `<option value="" ${!current ? 'selected' : ''}>不改（沿用原样式）</option>
+    <option value="on" ${current === 'on' ? 'selected' : ''}>${onLabel}</option>
+    <option value="off" ${current === 'off' ? 'selected' : ''}>${offLabel}</option>`;
+}
+
 function selectDraft(scheme) {
   const d = clone(scheme);
+  d.styleSpec = styleSpecOf(d);
   d._snapshotLink = String(scheme.linkUrl || '').trim();
   d._snapshotFileId = String(scheme.fileId || '').trim();
   d._warnings = [];
@@ -722,6 +742,8 @@ function renderSchemes() {
   }
 
   const isNew = !d.id;
+  if (!d.styleSpec) d.styleSpec = styleSpecOf(d);
+  const st = styleSpecOf(d);
   const hasSnapshot = !!d.loadedAt;
   const dates = d.dateColumns || [];
   const rows = d.rows || [];
@@ -922,6 +944,123 @@ function renderSchemes() {
           </div>
         </div>
 
+        <div class="editor-section">
+          <div class="editor-section-title"><span class="step-mini">5</span>强制样式与数字格式<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">写入时强制设置字体、字号、小数位数、加粗等，替换在线表原有样式</span></div>
+          <label class="switch-line"><input type="checkbox" data-change="scheme-style-enabled" ${st.enabled ? 'checked' : ''}> <span><b>启用强制样式</b>（不勾选则完全沿用在线表格原有样式）</span></label>
+          ${st.enabled ? `
+          <div class="style-panel mt-10">
+            <div class="row between style-panel-head">
+              <label class="switch-line"><input type="checkbox" data-change="scheme-style-force" ${st.forceReplace !== false ? 'checked' : ''}> <span><b>强制替换</b>原有单元格样式</span></label>
+              <span class="muted" style="font-size:11.5px">取消则只对原本空白的格应用样式</span>
+            </div>
+            <div class="form-grid three">
+              <div class="field">
+                <label>字体</label>
+                <select class="select" data-change="scheme-style-field" data-field="fontName">
+                  <option value="" ${!st.fontName ? 'selected' : ''}>不改（沿用原字体）</option>
+                  ${STYLE_FONTS.map((f) => `<option value="${esc(f)}" ${st.fontName === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>字号（pt）</label>
+                <select class="select" data-change="scheme-style-field" data-field="fontSize">
+                  <option value="0" ${!st.fontSize ? 'selected' : ''}>不改</option>
+                  ${STYLE_SIZES.map((n) => `<option value="${n}" ${Number(st.fontSize) === n ? 'selected' : ''}>${n} pt</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>粗细</label>
+                <select class="select" data-change="scheme-style-field" data-field="bold">${triOptions(st.bold, '强制加粗', '强制常规（去粗）')}</select>
+              </div>
+              <div class="field">
+                <label>斜体</label>
+                <select class="select" data-change="scheme-style-field" data-field="italic">${triOptions(st.italic, '强制斜体', '强制不斜体')}</select>
+              </div>
+              <div class="field">
+                <label>下划线</label>
+                <select class="select" data-change="scheme-style-field" data-field="underline">${triOptions(st.underline, '加下划线', '去下划线')}</select>
+              </div>
+              <div class="field">
+                <label>删除线</label>
+                <select class="select" data-change="scheme-style-field" data-field="strikeout">${triOptions(st.strikeout, '加删除线', '去删除线')}</select>
+              </div>
+              <div class="field">
+                <label>小数位数</label>
+                <select class="select" data-change="scheme-style-field" data-field="decimals">
+                  <option value="" ${st.decimals === null ? 'selected' : ''}>不改</option>
+                  ${[0, 1, 2, 3, 4, 6].map((n) => `<option value="${n}" ${st.decimals === n ? 'selected' : ''}>${n} 位小数${n === 0 ? '（整数）' : ''}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>数字格式增强</label>
+                <div class="row" style="gap:12px;flex-wrap:wrap;padding-top:4px">
+                  <label class="switch-line"><input type="checkbox" data-change="scheme-style-field" data-field="thousands" ${st.thousands ? 'checked' : ''}> <span>千分位</span></label>
+                  <label class="switch-line"><input type="checkbox" data-change="scheme-style-field" data-field="percent" ${st.percent ? 'checked' : ''}> <span>百分比 %</span></label>
+                </div>
+                <div class="help">百分比会把数值 ×100 显示（如 0.12 → 12%）。</div>
+              </div>
+              <div class="field">
+                <label>自定义数字格式（优先）</label>
+                <input type="text" class="input sm mono" data-bind="schemeDraft.styleSpec.customNumFmt" value="${esc(st.customNumFmt)}" placeholder="如 0.00%、#,##0.00、yyyy-mm-dd、@">
+                <div class="help">留空则按上面的小数位/千分位/百分比自动生成。</div>
+              </div>
+              <div class="field">
+                <label>字体颜色</label>
+                <div class="row" style="gap:6px">
+                  <input type="text" class="input sm mono" data-bind="schemeDraft.styleSpec.fontColor" value="${esc(st.fontColor)}" placeholder="不改，如 #FF0000">
+                  <input type="color" class="style-color" data-change="scheme-style-color" data-field="fontColor" value="${esc(st.fontColor || '#000000')}" style="${st.fontColor ? '' : 'opacity:.55'}" title="点此选色并填入左侧输入框；左侧留空则不改字体颜色">
+                </div>
+              </div>
+              <div class="field">
+                <label>单元格底色</label>
+                <div class="row" style="gap:6px">
+                  <input type="text" class="input sm mono" data-bind="schemeDraft.styleSpec.fillColor" value="${esc(st.fillColor)}" placeholder="不改，如 #FFF2CC">
+                  <input type="color" class="style-color" data-change="scheme-style-color" data-field="fillColor" value="${esc(st.fillColor || '#FFFFFF')}" style="${st.fillColor ? '' : 'opacity:.55'}" title="点此选色并填入左侧输入框；左侧留空则不改单元格底色">
+                </div>
+              </div>
+              <div class="field">
+                <label>水平对齐</label>
+                <select class="select" data-change="scheme-style-field" data-field="alignH">
+                  <option value="" ${!st.alignH ? 'selected' : ''}>不改</option>
+                  <option value="left" ${st.alignH === 'left' ? 'selected' : ''}>左对齐</option>
+                  <option value="center" ${st.alignH === 'center' ? 'selected' : ''}>居中</option>
+                  <option value="right" ${st.alignH === 'right' ? 'selected' : ''}>右对齐</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>垂直对齐</label>
+                <select class="select" data-change="scheme-style-field" data-field="alignV">
+                  <option value="" ${!st.alignV ? 'selected' : ''}>不改</option>
+                  <option value="top" ${st.alignV === 'top' ? 'selected' : ''}>靠上</option>
+                  <option value="center" ${st.alignV === 'center' ? 'selected' : ''}>垂直居中</option>
+                  <option value="bottom" ${st.alignV === 'bottom' ? 'selected' : ''}>靠下</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>自动换行</label>
+                <select class="select" data-change="scheme-style-field" data-field="wrap">${triOptions(st.wrap, '开启换行', '关闭换行')}</select>
+              </div>
+            </div>
+            <div class="row between mt-8 style-preset-bar">
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <span class="muted" style="font-size:11.5px">快捷套用：</span>
+                <button class="btn btn-ghost btn-sm" data-action="style-preset" data-preset="finance">财务两位小数</button>
+                <button class="btn btn-ghost btn-sm" data-action="style-preset" data-preset="integer">整数千分位</button>
+                <button class="btn btn-ghost btn-sm" data-action="style-preset" data-preset="percent">百分比</button>
+                <button class="btn btn-ghost btn-sm" data-action="style-preset" data-preset="emphasis">加粗强调</button>
+                <button class="btn btn-ghost btn-sm" data-action="style-clear">清空样式项</button>
+              </div>
+            </div>
+            <details class="rules-help mt-8">
+              <summary>样式怎么写进在线表格？</summary>
+              <div class="rules-help-body">
+                <p>通过金山文档官方「单元格格式」接口，在写入数据后对<b>本次写入的目标单元格</b>设置样式与数字格式，替换这些格原有的字体/字号/数字格式等设置；不勾选「强制替换」时，只对原本空白的格生效，不影响其他未写入区域。</p>
+                <p class="muted">字号按 pt 换算为官方 Twip（1pt=20Twip）；颜色用 #RRGGBB；自定义数字格式支持 Excel 语法，如 <code>0.00</code>、<code>#,##0.00</code>、<code>0.00%</code>、<code>¥#,##0.00</code>、<code>yyyy-mm-dd</code>、<code>@</code>（文本）。</p>
+              </div>
+            </details>
+          </div>` : ''}
+        </div>
+
         <div class="editor-foot">
           <div class="left">${isNew ? '保存后会出现在左侧方案列表和工作台中。' : `最后保存：${esc(fmtDateTime(d.updatedAt))}`}</div>
           <div class="right">
@@ -1051,7 +1190,7 @@ function renderWorkbench() {
           <input type="checkbox" data-change="wb-skip-existing" ${wb.skipExisting ? 'checked' : ''}>
           <span><b>只填空白格</b>：跳过在线表已有数据的单元格，不覆盖他人已填内容</span>
         </label>
-        <div class="mini-tip"><strong>怎么自动适配？</strong> 指标按名称/别名跟随行号变化；公式行自动算好；新日期自动补列；找不到对应列时会明确提示，不会乱填到其他列。若需严格只填空白格，也可在「填表方案 → 自动化规则」设置默认写入策略。</div>
+        <div class="mini-tip"><strong>怎么自动适配？</strong> 指标按名称/别名跟随行号变化；公式行自动算好或保留公式本身；新日期自动补列；找不到对应列时会明确提示，不会乱填到其他列。需要统一字体、字号、小数位数、加粗等样式时，可在「填表方案 → 强制样式与数字格式」勾选，写入时替换目标格原样式；默认写入策略与只填空白格也可在方案里设置。</div>
       </div>
     </div>
 
@@ -1110,6 +1249,9 @@ function renderPreview() {
   if (s.autoAddedColumnCount) autoBoxes.push(`为在线表自动补建日期列 <b>${s.autoAddedColumnCount}</b> 列（确认写入时同步写表头）`);
   if (s.formulaCount) autoBoxes.push(`按方案「写入公式」把模板数值代入，写入公式本身 <b>${s.formulaCount}</b> 格（由在线表格计算）`);
   if (s.derivedCount) autoBoxes.push(`按方案公式自动算出衍生指标 <b>${s.derivedCount}</b> 格`);
+  if (s.styleCount && p.style && p.style.summary) {
+    autoBoxes.push(`按方案强制设置样式 <b>${s.styleCount}</b> 格（${s.styleForceReplace ? '强制替换原有样式' : '仅空白格应用'}：${esc(p.style.summary)}）`);
+  }
   const autoHtml = autoBoxes.length
     ? `<div class="banner info mt-8">${icon('info')}<div>${autoBoxes.map((x) => `<div>${x}</div>`).join('')}</div></div>`
     : '';
@@ -1176,6 +1318,7 @@ function renderPreview() {
       ${s.formulaCount ? `<div class="pstat violet">写入公式 <b>${s.formulaCount}</b> 格</div>` : ''}
       ${s.derivedCount ? `<div class="pstat violet">公式自动算 <b>${s.derivedCount}</b> 格</div>` : ''}
       ${s.autoAddedColumnCount ? `<div class="pstat violet">自动补列 <b>${s.autoAddedColumnCount}</b> 列</div>` : ''}
+      ${s.styleCount ? `<div class="pstat violet">强制样式 <b>${s.styleCount}</b> 格</div>` : ''}
       <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
       ${s.errorCount ? `<div class="pstat red">需修正 <b>${s.errorCount}</b> 项</div>` : ''}
     </div>
@@ -1764,6 +1907,7 @@ async function saveSchemeFlow() {
     payload.matchMode = d.matchMode === 'row' ? 'row' : 'label';
     payload.writeMode = ['overwrite', 'skipExisting', 'onlyChanged'].includes(d.writeMode) ? d.writeMode : 'overwrite';
     payload.autoAddDateColumn = d.autoAddDateColumn !== false;
+    payload.styleSpec = styleSpecOf(d);
     const saved = await window.api.saveScheme(payload);
     await refreshServerState();
     state.activeSchemeId = saved.id;
@@ -1820,6 +1964,7 @@ async function handleTemplateFile(filePath) {
       if (preview.summary.derivedCount) extra.push(`自动算出 ${preview.summary.derivedCount} 格`);
       if (preview.summary.autoAddedColumnCount) extra.push(`自动补 ${preview.summary.autoAddedColumnCount} 列`);
       if (preview.summary.rowCorrectionCount) extra.push(`校正 ${preview.summary.rowCorrectionCount} 处行号`);
+      if (preview.summary.styleCount) extra.push(`强制样式 ${preview.summary.styleCount} 格`);
       toast(`预览已生成：将写入 ${preview.summary.writeCount} 格${preview.summary.skipExistingCount ? `（跳过已有值 ${preview.summary.skipExistingCount} 格）` : ''}${extra.length ? `，${extra.join('、')}` : ''}，请核对后确认写入。`, 'success');
     }
     else if (preview.cannotReason === 'all_skipped') toast(`已按「只填空白格」规则跳过全部 ${preview.summary.skipExistingCount} 格已有数据，无需写入。`, 'info');
@@ -1847,7 +1992,7 @@ async function doWrite() {
     await refreshServerState();
     renderView();
     scrollToEl('result-card');
-    if (result.success) toast(`回填成功：写入 ${result.written} 格${result.formulaCount ? `（含 ${result.formulaCount} 格公式）` : ''}，回读校验通过 ${result.verified} 格。`, 'success');
+    if (result.success) toast(`回填成功：写入 ${result.written} 格${result.formulaCount ? `（含 ${result.formulaCount} 格公式）` : ''}${result.styleAppliedCount ? `、强制样式 ${result.styleAppliedCount} 格` : ''}，回读校验通过 ${result.verified} 格。`, 'success');
     else toast(`写入完成但存在问题：写入 ${result.written}/${result.total} 格，请查看结果详情。`, 'error');
   } catch (err) {
     state.wb.writing = false;
@@ -2073,6 +2218,32 @@ document.addEventListener('change', async (e) => {
     return;
   }
 
+  if (change === 'scheme-style-enabled' || change === 'scheme-style-force' || change === 'scheme-style-field' || change === 'scheme-style-color') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    d.styleSpec = styleSpecOf(d);
+    if (change === 'scheme-style-enabled') {
+      d.styleSpec.enabled = !!el.checked;
+      markSchemeDirty();
+      renderView();
+      return;
+    } else if (change === 'scheme-style-force') {
+      d.styleSpec.forceReplace = !!el.checked;
+    } else if (change === 'scheme-style-color') {
+      d.styleSpec[el.dataset.field] = String(el.value || '').toUpperCase();
+      const textInput = document.querySelector(`input[data-bind="schemeDraft.styleSpec.${el.dataset.field}"]`);
+      if (textInput) textInput.value = d.styleSpec[el.dataset.field];
+    } else {
+      const field = el.dataset.field;
+      if (field === 'thousands' || field === 'percent') d.styleSpec[field] = !!el.checked;
+      else if (field === 'decimals') d.styleSpec.decimals = el.value === '' ? null : Number(el.value);
+      else if (field === 'fontSize') d.styleSpec.fontSize = Number(el.value) || 0;
+      else d.styleSpec[field] = el.value;
+    }
+    markSchemeDirty();
+    return;
+  }
+
   if (change === 'wb-scheme') {
     state.wb.schemeId = el.value;
     resetWbTransient();
@@ -2264,6 +2435,29 @@ const ACTIONS = {
     renderView();
     const inputs = document.querySelectorAll('.rows-table .row-label-input');
     if (inputs.length) inputs[inputs.length - 1].focus();
+  },
+
+  async 'style-preset'(el) {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const base = styleSpecOf(d);
+    const p = el.dataset.preset;
+    if (p === 'finance') Object.assign(base, { fontName: '微软雅黑', fontSize: 11, decimals: 2, thousands: true, alignH: 'right', customNumFmt: '' });
+    else if (p === 'integer') Object.assign(base, { decimals: 0, thousands: true, percent: false, customNumFmt: '' });
+    else if (p === 'percent') Object.assign(base, { decimals: 2, percent: true, thousands: false, customNumFmt: '' });
+    else if (p === 'emphasis') Object.assign(base, { fontName: '微软雅黑', fontSize: 12, bold: 'on', fontColor: '#C00000' });
+    d.styleSpec = { ...base, enabled: true };
+    markSchemeDirty();
+    renderView();
+    toast('已套用样式预设，检查一下并保存方案即可生效。', 'success');
+  },
+
+  async 'style-clear'() {
+    const d = state.schemeDraft;
+    if (!d) return;
+    d.styleSpec = { ...DEFAULT_STYLE, enabled: true, forceReplace: styleSpecOf(d).forceReplace };
+    markSchemeDirty();
+    renderView();
   },
 
   async 'add-formula-row'() {

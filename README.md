@@ -3,8 +3,8 @@
 把 Excel 里填好的数据，按日期自动填进**个人金山文档 / WPS 在线表格**的 Windows 桌面软件。
 
 - 仓库：<https://github.com/xudewu/fillhero-wps-autofill>
-- 当前版本：**v1.6.0**
-- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.6.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.6.0.exe`）
+- 当前版本：**v1.7.0**
+- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.7.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.7.0.exe`）
 - 下载最新版：<https://github.com/xudewu/fillhero-wps-autofill/releases/latest>
 
 > **开箱即用（个人版）**：不用企业 WPS、不用开放平台应用、不用新建脚本、不用复制代码、不用手动生成令牌。基于**金山文档官方 `kdocs-cli` 与官方表格接口**，个人账号 OAuth 授权一次即可长期使用。
@@ -84,6 +84,23 @@
 - **与「自动计算·填结果」的区别**：「写入公式」把公式文本写进在线表格、由表格计算显示；「自动计算」则由软件算好**结果数字**再写入（适合 `SUM(R2,R3)`、环比等派生指标），且不出现在手填模板里。
 - 预览中会逐格标出「公式」标签、公式原文与（可本地计算时的）预计结果；写入后回读校验兼容「在线接口返回公式原文」和「返回计算结果」两种情况；非法公式会明确报错并阻止写入。
 
+### 2.5 强制样式与数字格式（v1.7.0）
+
+默认写入沿用在线表格单元格原有样式；如果希望回填后**统一强制设置**字体、字号、小数位数、加粗、颜色等，在「填表方案 → 强制样式与数字格式」勾选 **「启用强制样式」** 即可。写入数据后，软件通过金山文档官方 `cell_operation_type_format` 接口对**本次写入的目标单元格**应用格式，替换这些格原有的样式设置，不影响其他未写入区域。
+
+| 配置项 | 说明 |
+| --- | --- |
+| **强制替换原有样式** | 勾选（默认）：对本次写入的所有目标格覆盖原样式；取消勾选：只对原本空白格应用样式，已有内容的格保持原样。 |
+| **字体 / 字号** | 字体可选微软雅黑、等线、宋体、黑体、Arial 等；字号 9~24pt（内部按官方 1pt=20Twip 换算）。均可留「不改」沿用原样。 |
+| **加粗 / 常规、斜体、下划线、删除线** | 每项三态：「不改」「强制开启」「强制关闭」，因此既能强制加粗，也能**强制去粗（加细 / 常规字重）**。 |
+| **小数位数 / 千分位 / 百分比** | 小数位可选 0~6 位（如 `0.00`、整数 `0`），叠加千分位 `#,##0.00`、百分比 `0.00%`（百分比会把数值 ×100 显示）。 |
+| **自定义数字格式** | 优先级最高，支持 Excel 语法，如 `0.00`、`#,##0.00`、`¥#,##0.00`、`0.00%`、`yyyy-mm-dd`、`@`（文本）。 |
+| **字体颜色 / 单元格底色** | 填 `#RRGGBB` 或点色块选取；左侧输入框留空即「不改」。 |
+| **水平 / 垂直对齐、自动换行** | 左/中/右、上/中/下对齐，开启或关闭自动换行。 |
+
+- 提供 **「财务两位小数」「整数千分位」「百分比」「加粗强调」** 快捷预设，点一下套用后保存方案即生效。
+- 预览里会显示「强制样式 N 格」以及具体样式摘要与是否强制替换；写入结果和历史记录也会统计样式应用格数。若格式接口失败，数据仍会照常写入并明确标注为「部分写入」，不会影响数据安全。
+
 ## 三、官方组件下载与自动更新
 
 ### 3.1 官方 `kdocs-cli` 组件：下载进度、失败重试与版本覆盖
@@ -151,7 +168,7 @@ npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
 node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布
 ```
 
-目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
+目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、强制样式引擎 `styleSpec.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
 
 ### 预置方案与隐私
 
