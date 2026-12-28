@@ -7,13 +7,32 @@
  */
 
 const path = require('path');
+const fs = require('fs');
 const FD = require('./fastDownload');
+const PU = require('./patchUpdate');
 
 const UPDATE_FEED = {
   provider: 'github',
   owner: 'xudewu',
   repo: 'fillhero-wps-autofill',
 };
+
+/** 把 patch.yml 的资产描述转成完整下载地址 */
+function extractPatchAsset(patch, feed, version) {
+  if (!patch || !patch.asset || !patch.asset.fileName) return null;
+  const ver = version || patch.version || '';
+  let url = `https://github.com/${feed.owner}/${feed.repo}/releases/download/v${ver}/${patch.asset.fileName}`;
+  if (patch.sourceUrl) {
+    // 若来自加速镜像，优先保留可直接下载的原始 GitHub 地址交给多通道择优
+    url = `https://github.com/${feed.owner}/${feed.repo}/releases/download/v${ver}/${patch.asset.fileName}`;
+  }
+  return {
+    url,
+    fileName: patch.asset.fileName,
+    sha512: patch.asset.sha512 || '',
+    size: patch.asset.size || 0,
+  };
+}
 
 function releasePageUrl(feed = UPDATE_FEED) {
   return `https://github.com/${feed.owner}/${feed.repo}/releases`;
@@ -79,6 +98,10 @@ class UpdateManager {
     feed = UPDATE_FEED,
     fastDownloadImpl = null,
     fastFetchImpl = null,
+    resolveApiAssetUrlImpl = FD.resolveApiAssetUrl,
+    patchFetchImpl = null,
+    patchApplyImpl = null,
+    getPatchRuntimeInfo = null,
     probeImpl = null,
     installRunner = null,
     downloadDir = '',
@@ -94,6 +117,10 @@ class UpdateManager {
     this.feed = feed;
     this.fastDownloadImpl = fastDownloadImpl;
     this.fastFetchImpl = fastFetchImpl;
+    this.resolveApiAssetUrlImpl = resolveApiAssetUrlImpl;
+    this.patchFetchImpl = patchFetchImpl;
+    this.patchApplyImpl = patchApplyImpl;
+    this.getPatchRuntimeInfo = getPatchRuntimeInfo;
     this.probeImpl = probeImpl || FD.selectFastestSource;
     this.installRunner = installRunner;
     this.downloadDir = downloadDir;
@@ -103,6 +130,9 @@ class UpdateManager {
     this._availableInfo = null;
     this._downloadedPath = '';
     this._lastProbe = null;
+    this._patch = null;
+    this._patchApplyPayload = null;
+    this._fullInfo = null;
     this.state = {
       status: 'idle',
       currentVersion: app.getVersion(),
@@ -121,6 +151,9 @@ class UpdateManager {
       errorKind: '',
       downloadSource: null,
       downloadEngine: this.fastDownloadImpl ? 'multi-range' : 'electron-updater',
+      updateKind: '', // 'patch'（增量补丁，几百 KB）| 'full'（完整安装包）
+      downloadKind: '', // 实际下载的类型，用于 install 分流
+      patchInfo: null, // { size, asarSize, version } 供界面显示增量体积
     };
   }
 
@@ -152,6 +185,9 @@ class UpdateManager {
       downloadSource: this.state.downloadSource,
       downloadEngine: this.state.downloadEngine,
       downloadedFilePath: this._downloadedPath,
+      updateKind: this.state.updateKind,
+      downloadKind: this.state.downloadKind,
+      patchInfo: this.state.patchInfo,
     };
   }
 
@@ -198,6 +234,7 @@ class UpdateManager {
       const version = (info && info.version) || '';
       this.log(`update available ${version}`);
       this._availableInfo = info || null;
+      this._fullInfo = info || null;
       this._emit({
         status: 'available',
         version,
@@ -207,6 +244,8 @@ class UpdateManager {
         percent: 0,
         error: '',
         errorKind: '',
+        updateKind: 'full',
+        patchInfo: null,
       });
       // 发现新版本后自动在后台下载
       this._startDownload(info).catch(() => {});
@@ -277,15 +316,123 @@ class UpdateManager {
     }, this.downloadStallMs);
   }
 
+  /** 尝试解析并校验增量补丁；任何不满足条件都返回 null，由调用方回退完整安装包 */
+  async _tryResolvePatch(latestVersion) {
+    if (!this.patchFetchImpl || !this.patchApplyImpl || !this.getPatchRuntimeInfo) return null;
+    try {
+      const net = this.store.getSettingsInternal().updateNet;
+      const patch = await this.patchFetchImpl({ feed: this.feed, net });
+      if (!patch) return null;
+      const runtimeInfo = this.getPatchRuntimeInfo();
+      const verdict = PU.isPatchApplicable(patch, runtimeInfo, latestVersion);
+      if (!verdict.ok) {
+        this.log(`patch skipped reason=${verdict.reason}`);
+        return null;
+      }
+      const asset = extractPatchAsset(patch, this.feed, latestVersion);
+      if (!asset || !asset.url) return null;
+      return { patch, asset };
+    } catch (err) {
+      this.log(`patch resolve error ${(err && err.message) || err}`);
+      return null;
+    }
+  }
+
   async _startDownload(info) {
+    if (info && info.kind === 'patch' && info.patch && this.patchApplyImpl) {
+      const asset = info.patchAsset || extractPatchAsset(info.patch, this.feed, info.version);
+      if (asset && asset.url) {
+        return this._startPatchDownload(info, asset);
+      }
+    }
+    return this._startFullDownload(info);
+  }
+
+  /** 下载几百 KB 的增量补丁，双重校验后落盘 app.asar.new；失败自动回退完整安装包 */
+  async _startPatchDownload(info, asset) {
+    const net = this.store.getSettingsInternal().updateNet;
+    const version = (info && info.version) || this.state.version;
+    const patch = info.patch;
+    this._patch = patch;
+    this._emit({
+      status: 'downloading',
+      percent: 0,
+      error: '',
+      errorKind: '',
+      version,
+      downloadEngine: 'multi-range',
+      updateKind: 'patch',
+      patchInfo: { size: asset.size || (patch.asset && patch.asset.size) || 0, asarSize: patch.asarSize || 0, version },
+    });
+    this._resetStallTimer();
+    const destDir = this.downloadDir
+      || (this.app && typeof this.app.getPath === 'function' ? this.app.getPath('userData') : require('os').tmpdir());
+    const destPath = path.join(destDir, 'pending', asset.fileName);
+    try {
+      const apiUrl = await this.resolveApiAssetUrlImpl(asset.url).catch(() => '');
+      const candidates = FD.buildCandidates(asset.url, net, apiUrl);
+      this.log(`patch download start size=${asset.size} parts=${net.concurrency} candidates=${candidates.length}`);
+      const res = await this.fastDownloadImpl({
+        assetUrl: asset.url,
+        destPath,
+        size: asset.size,
+        sha512: asset.sha512,
+        net,
+        candidates,
+        onProgress: (p) => this._onProgress(p),
+      });
+      const patchBuf = fs.readFileSync(res.path);
+      const asarBuf = PU.inflateAndVerifyPatch(patchBuf, patch);
+      const newAsarPath = path.join(destDir, 'pending', 'app.asar.new');
+      fs.writeFileSync(newAsarPath, asarBuf);
+      this._clearStallTimer();
+      this._patchApplyPayload = {
+        newAsarPath,
+        asarSha512: patch.asarSha512,
+      };
+      this._downloadedPath = newAsarPath;
+      this.log(`patch download done size=${asarBuf.length} source=${res.source && res.source.id}`);
+      this._emit({
+        status: 'downloaded',
+        version,
+        percent: 100,
+        downloadedAt: Date.now(),
+        error: '',
+        errorKind: '',
+        downloadSource: res.source,
+        downloadEngine: 'multi-range',
+        downloadKind: 'patch',
+        updateKind: 'patch',
+        bytesPerSecond: res.speedBps,
+        transferred: res.size,
+        total: res.size,
+        patchInfo: { size: res.size, asarSize: asarBuf.length, version },
+      });
+      return res;
+    } catch (err) {
+      this._clearStallTimer();
+      this.log(`patch download failed, fallback to full installer: ${(err && err.message) || err}`);
+      // 补丁失败不阻断用户：自动回退完整安装包
+      const fullInfo = this._fullInfo || this._availableInfo || info;
+      const fullAsset = FD.extractExeAsset(fullInfo, this.feed);
+      if (fullAsset && fullAsset.url) {
+        this._emit({ updateKind: 'full', patchInfo: null, error: '', errorKind: '' });
+        return this._startFullDownload(fullInfo);
+      }
+      if (this.state.status !== 'error') this._handleError(err);
+      return null;
+    }
+  }
+
+  async _startFullDownload(info) {
     const asset = info ? FD.extractExeAsset(info, this.feed) : null;
     if (this.fastDownloadImpl && asset && asset.url) {
       const net = this.store.getSettingsInternal().updateNet;
       const version = (info && info.version) || this.state.version;
-      this._emit({ status: 'downloading', percent: 0, error: '', errorKind: '', version, downloadEngine: 'multi-range' });
+      this._emit({ status: 'downloading', percent: 0, error: '', errorKind: '', version, downloadEngine: 'multi-range', updateKind: 'full', downloadKind: 'full', patchInfo: null });
       this._resetStallTimer();
       try {
-        const apiUrl = await FD.resolveApiAssetUrl(asset.url).catch(() => '');
+        const apiUrl = await this.resolveApiAssetUrlImpl(asset.url).catch(() => '');
         const candidates = FD.buildCandidates(asset.url, net, apiUrl);
         this.log(`fast download start mode=${net.mode} parts=${net.concurrency} candidates=${candidates.length}`);
         const destDir = this.downloadDir
@@ -312,6 +459,9 @@ class UpdateManager {
           errorKind: '',
           downloadSource: res.source,
           downloadEngine: res.engine,
+          downloadKind: 'full',
+          updateKind: 'full',
+          patchInfo: null,
           bytesPerSecond: res.speedBps,
           transferred: res.size,
           total: res.size,
@@ -324,7 +474,7 @@ class UpdateManager {
       }
     }
     if (!this.autoUpdater) return;
-    this._emit({ status: 'downloading', percent: 0 });
+    this._emit({ status: 'downloading', percent: 0, downloadKind: 'full', updateKind: 'full', patchInfo: null });
     this._resetStallTimer();
     try {
       await this.autoUpdater.downloadUpdate();
@@ -371,10 +521,31 @@ class UpdateManager {
               releaseNotes: '',
               releaseDate: '',
               files: [latest.asset],
+              kind: 'full',
             };
-            this.log(`fast check update available ${latest.version}`);
-            this._availableInfo = info;
-            this._emit({ status: 'available', version: latest.version, releaseName: info.releaseName, percent: 0, error: '', errorKind: '' });
+            this._fullInfo = info;
+            const resolved = await this._tryResolvePatch(latest.version);
+            if (resolved) {
+              info.kind = 'patch';
+              info.patch = resolved.patch;
+              info.patchAsset = resolved.asset;
+              this.log(`fast check update available ${latest.version} via patch (${resolved.asset.size} bytes)`);
+              this._availableInfo = info;
+              this._emit({
+                status: 'available',
+                version: latest.version,
+                releaseName: info.releaseName,
+                percent: 0,
+                error: '',
+                errorKind: '',
+                updateKind: 'patch',
+                patchInfo: { size: resolved.asset.size || 0, asarSize: resolved.patch.asarSize || 0, version: latest.version },
+              });
+            } else {
+              this.log(`fast check update available ${latest.version} via full installer`);
+              this._availableInfo = info;
+              this._emit({ status: 'available', version: latest.version, releaseName: info.releaseName, percent: 0, error: '', errorKind: '', updateKind: 'full', patchInfo: null });
+            }
             this._startDownload(info).catch(() => {});
           }
         }
@@ -408,6 +579,11 @@ class UpdateManager {
   install() {
     if (!this.isEnabled() || this.state.status !== 'downloaded') return false;
     try {
+      if (this.state.downloadKind === 'patch' && this.patchApplyImpl && this._patchApplyPayload) {
+        this.log('apply incremental patch ' + this._patchApplyPayload.newAsarPath);
+        this.patchApplyImpl(this._patchApplyPayload);
+        return true;
+      }
       if (this.installRunner && this._downloadedPath) {
         this.log('launch installer ' + this._downloadedPath);
         this.installRunner(this._downloadedPath);
@@ -432,7 +608,7 @@ class UpdateManager {
   /** 并发测速各候选通道，返回按速度排序的结果，供界面一键择优 */
   async probeSources() {
     const net = this.store.getSettingsInternal().updateNet;
-    let assetUrl = (this._availableInfo && FD.extractExeAsset(this._availableInfo, this.feed).url) || '';
+    let assetUrl = (this._fullInfo && FD.extractExeAsset(this._fullInfo, this.feed).url) || '';
     if (!assetUrl) {
       try {
         const latest = this.fastFetchImpl
@@ -446,7 +622,7 @@ class UpdateManager {
     if (!assetUrl) {
       assetUrl = `https://github.com/${this.feed.owner}/${this.feed.repo}/releases/latest/download/fillhero-wps-autofill-setup-latest.exe`;
     }
-    const apiUrl = await FD.resolveApiAssetUrl(assetUrl).catch(() => '');
+    const apiUrl = await this.resolveApiAssetUrlImpl(assetUrl).catch(() => '');
     // 测速始终展示全部候选通道，便于用户一键挑选最优镜像（不受当前选定模式限制）
     const candidates = FD.buildCandidates(assetUrl, { ...net, mode: 'auto' }, apiUrl);
     const sel = await this.probeImpl(candidates, { proxy: net.proxy, insecure: net.insecure });

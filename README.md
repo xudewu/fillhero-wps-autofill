@@ -3,8 +3,8 @@
 把 Excel 里填好的数据，按日期自动填进**个人金山文档 / WPS 在线表格**的 Windows 桌面软件。
 
 - 仓库：<https://github.com/xudewu/fillhero-wps-autofill>
-- 当前版本：**v1.7.0**
-- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.7.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.7.0.exe`）
+- 当前版本：**v1.8.0**
+- 安装包：`dist/填表侠-WPS自动填表助手-Setup-1.8.0.exe`（Windows x64；GitHub Release 资产名为 `fillhero-wps-autofill-setup-1.8.0.exe`）；从 v1.8.0 起的常规版本更新走约 **0.5 MB** 增量补丁
 - 下载最新版：<https://github.com/xudewu/fillhero-wps-autofill/releases/latest>
 
 > **开箱即用（个人版）**：不用企业 WPS、不用开放平台应用、不用新建脚本、不用复制代码、不用手动生成令牌。基于**金山文档官方 `kdocs-cli` 与官方表格接口**，个人账号 OAuth 授权一次即可长期使用。
@@ -132,7 +132,12 @@
   - 下载中实时显示加速引擎、当前速度与最优通道。
 - **自动检查 / 手动检查**：安装版启动后自动检查最新 Release（`latest.yml`）并在后台下载，完成后出现「重启更新 vX.Y.Z」按钮；也可在「WPS 配置 → 软件更新 → 检查更新」手动触发，本机方案与配置保留。
 - **弱网兜底**：检查更新超时或网络报错时，界面仍提供 **「手动下载最新版」「全部版本」「复制下载链接」** 按钮，可在浏览器打开 Releases 覆盖安装。
-- **发布新版本**（维护者）：只要 `main` 上的 `package.json` 版本号尚未发布过，GitHub Actions（`.github/workflows/release.yml`）会自动跑测试、构建 NSIS 安装包并发布 Release（含 `exe`、`blockmap`、`latest.yml`）。
+- **安装包瘦身 + 增量补丁更新（v1.8.0）**：针对「每次更新都要下载一百多兆完整包」的问题做了两层优化：
+  - **瘦身**：把生产依赖（`exceljs` 等）从 `app.asar` 外置到 `app.asar.unpacked`，业务代码单独留在 `app.asar`；裁剪 Electron 自带的 53 个多余语言包（仅保留 `zh-CN` / `en-US`）；启用 `maximum` 压缩，首次完整安装包体积明显下降。
+  - **增量更新**：每次发版除完整 `Setup.exe` 外，额外产出仅含新 `app.asar`（gzip 后约 **0.5 MB**）的补丁包 `fillhero-patch-<version>.bin` 与 `patch.yml`。检查更新时若发现新版本，会先判断本机 Electron 版本、生产依赖签名与安装目录可写性；**全部一致就只下载约 0.5 MB 的增量补丁**，校验补丁与 `app.asar` 双重 SHA512 后，退出应用由独立替换进程覆盖 `resources/app.asar` 并自动重启，全程无需重装。
+  - **自动回退**：只要 Electron 运行时升级、生产依赖发生变化、安装目录不可写（如装在未提权的 `Program Files`）或补丁下载/校验失败，都会自动回退到完整安装包路径，保证更新不中断。
+  - **首次安装仍需完整包**，之后绝大多数版本更新只需几百 KB。
+- **发布新版本**（维护者）：只要 `main` 上的 `package.json` 版本号尚未发布过，GitHub Actions（`.github/workflows/release.yml`）会自动跑测试、构建 NSIS 安装包并发布 Release（含 `exe`、`blockmap`、`latest.yml`、`fillhero-patch-<version>.bin`、`patch.yml`）。
 
   最省事的方式是双击项目根目录的 **`发布更新.bat`**（等价于执行 `node scripts/publish.js`）：
 

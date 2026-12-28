@@ -9,6 +9,7 @@ const { KdocsCliBridge, pickEmbeddedLoginUrl } = require('./kdocsCli');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
 const { UpdateManager } = require('./updater');
 const FD = require('./fastDownload');
+const PU = require('./patchUpdate');
 const { FolderWatchService } = require('./folderWatcher');
 const { autoUpdater } = require('electron-updater');
 
@@ -53,6 +54,48 @@ function launchInstaller(filePath) {
     setTimeout(() => app.quit(), 300);
   } catch (err) {
     logError('launch-installer', err);
+    throw err;
+  }
+}
+
+/** 读取安装目录的运行环境信息，供增量补丁适用性判断 */
+function getPatchRuntimeInfo() {
+  let depsSignature = '';
+  try {
+    const pkgPath = path.join(app.getAppPath(), 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    depsSignature = PU.computeDepsSignature(pkg.dependencies);
+  } catch (err) {
+    logError('patch-runtime', err);
+  }
+  const resourcesDir = process.resourcesPath || path.dirname(app.getAppPath());
+  const installProbe = PU.probeInstallDir({ resourcesDir });
+  return {
+    currentVersion: app.getVersion(),
+    electronVersion: process.versions.electron || '',
+    depsSignature,
+    installProbe,
+    resourcesDir,
+  };
+}
+
+/** 应用增量补丁：启动独立替换进程后退出主程序，由替换器在退出后覆盖 app.asar 并重启 */
+function applyPatchRunner(payload) {
+  const resourcesDir = process.resourcesPath || path.dirname(app.getAppPath());
+  try {
+    const info = PU.applyPatch({
+      newAsarPath: payload.newAsarPath,
+      asarSha512: payload.asarSha512,
+      resourcesDir,
+      appAsarPath: path.join(resourcesDir, 'app.asar'),
+      exePath: app.getPath('exe'),
+      pid: process.pid,
+      tempDir: path.join(app.getPath('userData'), 'patch-apply'),
+    });
+    logUpdate(`patch apply launched script=${info.scriptPath}`);
+    setTimeout(() => app.quit(), 300);
+  } catch (err) {
+    logError('apply-patch', err);
     throw err;
   }
 }
@@ -599,6 +642,9 @@ function bootstrap() {
     downloadDir: userDataDir,
     fastDownloadImpl: FD.downloadAsset,
     fastFetchImpl: FD.fetchLatestRelease,
+    patchFetchImpl: FD.fetchPatchYml,
+    patchApplyImpl: applyPatchRunner,
+    getPatchRuntimeInfo,
     installRunner: launchInstaller,
     onStatus: (st) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:status', st);

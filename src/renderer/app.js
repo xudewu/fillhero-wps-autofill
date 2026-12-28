@@ -370,7 +370,7 @@ function updateBadge() {
   if (!u || !u.enabled) return '';
   switch (u.status) {
     case 'downloaded':
-      return `<button class="btn btn-teal btn-sm" data-action="install-update" title="新版本 v${esc(u.version)} 已下载，点击重启并安装">${icon('download')}重启更新 v${esc(u.version)}</button>`;
+      return `<button class="btn btn-teal btn-sm" data-action="install-update" title="新版本 v${esc(u.version)} 已下载，点击重启并安装">${icon('download')}${u.downloadKind === 'patch' ? '重启应用补丁' : `重启更新 v${esc(u.version)}`}</button>`;
     case 'downloading':
       return `<button class="btn btn-soft btn-sm" disabled title="正在后台下载新版本">${icon('refresh')}正在下载更新 ${Number(u.percent) || 0}%</button>`;
     case 'available':
@@ -382,18 +382,27 @@ function updateBadge() {
   }
 }
 
+function updateKindTag(u) {
+  if (u.updateKind === 'patch' || u.downloadKind === 'patch') {
+    const kb = u.patchInfo && u.patchInfo.size ? ` · 仅 ${fmtBytes(u.patchInfo.size)}` : '';
+    return `【增量补丁${kb}】`;
+  }
+  return '';
+}
+
 function updateStatusText(u) {
+  const tag = updateKindTag(u);
   switch (u.status) {
     case 'disabled':
       return '当前是开发模式或免安装运行，只有安装版才支持自动更新。';
     case 'checking':
       return '正在检查新版本…';
     case 'available':
-      return `发现新版本 v${u.version}，正在准备下载…`;
+      return `发现新版本 v${u.version}${tag ? `，${tag}正在准备下载…` : '，正在准备下载…'}`;
     case 'downloading':
-      return `正在后台下载新版本 v${u.version}… ${Number(u.percent) || 0}%${u.downloadEngine === 'multi-range' ? '（多路并发加速）' : ''}${u.bytesPerSecond ? ` · ${fmtBytes(u.bytesPerSecond)}/s` : ''}`;
+      return `正在后台下载新版本 v${u.version}${tag ? ` ${tag}` : ''}… ${Number(u.percent) || 0}%${u.downloadEngine === 'multi-range' ? '（多路并发加速）' : ''}${u.bytesPerSecond ? ` · ${fmtBytes(u.bytesPerSecond)}/s` : ''}`;
     case 'downloaded':
-      return `新版本 v${u.version} 已下载完成${u.downloadSource ? `（通道：${esc(u.downloadSource.label || u.downloadSource.id)}${u.bytesPerSecond ? ` · ${fmtSpeed(u.bytesPerSecond)}` : ''}）` : ''}，重启软件即可自动安装。`;
+      return `新版本 v${u.version}${tag ? ` ${tag}` : ''} 已下载完成${u.downloadSource ? `（通道：${esc(u.downloadSource.label || u.downloadSource.id)}${u.bytesPerSecond ? ` · ${fmtSpeed(u.bytesPerSecond)}` : ''}）` : ''}，重启软件即可自动安装。`;
     case 'not-available':
       return `当前已是最新版本 v${u.currentVersion}${u.checkedAt ? `（${fmtDateTime(u.checkedAt)} 检查）` : ''}。`;
     case 'error':
@@ -1590,7 +1599,7 @@ function renderHelp() {
           <div class="faq-item"><h4>为什么导入后提示缺少日期列？</h4><p>说明模板里的日期在在线表头里找不到。请检查在线表头是否是「12月23日」「2026-12-23」「12/23」这类可识别格式，或者在线表格是否还没有添加该日期列。</p></div>
           <div class="faq-item"><h4>写入后显示「回读不一致」？</h4><p>可能是数值格式差异（如百分比、四舍五入）或在线表格有公式/格式影响显示。结果页会列出具体单元格、期望值和回读值，按提示检查即可；有问题的数据可以修正后重新导入。</p></div>
           <div class="faq-item"><h4>数据保存在哪里？</h4><p>方案与执行记录保存在本机用户目录；登录凭据由金山文档官方工具保存在 Windows 凭据管理器。软件只通过官方接口读写你指定的在线表格，不会把数据发送到其他服务器。</p></div>
-          <div class="faq-item"><h4>软件怎么检查和安装更新？</h4><p>安装版启动后会自动到 GitHub Releases 检查新版本，发现后在后台下载；下载完成右上角会出现「重启更新」按钮，点击后软件退出、自动安装并重新打开，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动点「检查更新」，或关闭自动检查。</p></div>
+          <div class="faq-item"><h4>软件怎么检查和安装更新？会每次都下一百多兆吗？</h4><p>不会。检查更新本身只读取几百字节的版本信息，只在有新版本时才下载。常规版本更新采用增量补丁（约 0.5 MB）：只更新业务代码，退出后自动替换并重启，不用重装、不耗大流量；只有软件运行内核或依赖变化、或网络异常时才会回退下载完整安装包（约 115 MB）。右上角会出现「重启更新」按钮，方案和配置都会保留。也可以在「WPS 配置」页的「软件更新」卡片里手动检查，或关闭自动检查。</p></div>
         </div>
 
         <div class="help-card card" style="margin-top:18px">

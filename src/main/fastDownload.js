@@ -361,12 +361,12 @@ function readLatestYml(text, feed) {
   };
 }
 
-/** 通过候选通道拉取 latest.yml（比 electron-updater 直连检查更快、可走镜像/代理） */
-async function fetchLatestRelease({ feed, net = DEFAULT_UPDATE_NET, curlImpl } = {}) {
+/** 通过候选通道拉取指定发布元数据文件（latest.yml / patch.yml），可走镜像/代理 */
+async function fetchReleaseYml({ feed, net = DEFAULT_UPDATE_NET, curlImpl, fileName = 'latest.yml', parser = readLatestYml } = {}) {
   const cfg = normalizeUpdateNet(net);
   const curl = curlImpl || findCurl();
   if (!curl) return null;
-  const ymlUrl = `https://github.com/${feed.owner}/${feed.repo}/releases/latest/download/latest.yml`;
+  const ymlUrl = `https://github.com/${feed.owner}/${feed.repo}/releases/latest/download/${fileName}`;
   const urls = [ymlUrl];
   if (cfg.mode === 'mirror') {
     const m = mirrorById(cfg.mirrorId);
@@ -390,10 +390,21 @@ async function fetchLatestRelease({ feed, net = DEFAULT_UPDATE_NET, curlImpl } =
         resolve('');
       }
     });
-    const info = readLatestYml(text, feed);
+    const info = parser(text, feed);
     if (info) return { ...info, sourceUrl: u };
   }
   return null;
+}
+
+/** 通过候选通道拉取 latest.yml（比 electron-updater 直连检查更快、可走镜像/代理） */
+function fetchLatestRelease(opts = {}) {
+  return fetchReleaseYml({ ...opts, fileName: 'latest.yml', parser: readLatestYml });
+}
+
+/** 通过候选通道拉取增量补丁元数据 patch.yml */
+function fetchPatchYml(opts = {}) {
+  const PU = require('./patchUpdate');
+  return fetchReleaseYml({ ...opts, fileName: PU.PATCH_YML_NAME, parser: (text) => PU.readPatchYml(text) });
 }
 
 /**
@@ -551,7 +562,9 @@ module.exports = {
   selectFastestSource,
   resolveApiAssetUrl,
   readLatestYml,
+  fetchReleaseYml,
   fetchLatestRelease,
+  fetchPatchYml,
   downloadAsset,
   sha512Base64,
 };
