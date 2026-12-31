@@ -22,12 +22,14 @@ const { makeError, WpsError, sleep } = require('./wps');
 const { resolveSchemeRows, parseGenericGrid, computeDerivedCells } = require('../shared/rules');
 const { normalizeStyleSpec, hasStyleEffect, describeStyleSpec, buildFormatOps } = require('../shared/styleSpec');
 const { verifyFormulaWrite } = require('../shared/writeFormula');
+const { SheetGateway, opCellCount } = require('./sheetGateway');
 
 const TEMPLATE_SHEET = '填报数据';
 const GUIDE_SHEET = '填写说明';
 const MAX_TEMPLATE_ROWS = 5000;
 const MAX_TEMPLATE_DAYS = 366;
-const BATCH_SIZE = 500;
+/* 预览放置超过该时长再执行时，只填空白/仅写变化模式会在写入前复核目标格，避免覆盖他人刚填的数据 */
+const DEFAULT_RECHECK_AGE_MS = 20000;
 
 /* ============================================================
  * 基础工具
@@ -303,20 +305,7 @@ function matchHeaderKey(text) {
   return null;
 }
 
-async function parseTemplateFile(filePath, { defaultYear } = {}) {
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw makeError('template', '找不到模板文件，请重新选择。');
-  }
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext !== '.xlsx') {
-    throw makeError('template', '仅支持 .xlsx 格式的模板，请使用软件生成的模板填写数据。');
-  }
-  const wb = new ExcelJS.Workbook();
-  try {
-    await wb.xlsx.readFile(filePath);
-  } catch (err) {
-    throw makeError('template', '无法读取这个 Excel 文件，请确认文件未损坏且不是加密文件。');
-  }
+function parseTemplateWorkbook(wb, { defaultYear } = {}) {
   const ws = wb.getWorksheet(TEMPLATE_SHEET) || wb.worksheets.find((w) => w && w.name && w.name.includes('填报')) || wb.worksheets[0];
   if (!ws) throw makeError('template', '模板里没有工作表，请使用软件重新生成模板。');
 
@@ -379,26 +368,75 @@ async function parseTemplateFile(filePath, { defaultYear } = {}) {
   return { entries, issues, skipped, skippedBlank: skipped.length, totalRows };
 }
 
+async function parseTemplateFile(filePath, { defaultYear } = {}) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw makeError('template', '找不到模板文件，请重新选择。');
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext !== '.xlsx') {
+    throw makeError('template', '仅支持 .xlsx 格式的模板，请使用软件生成的模板填写数据。');
+  }
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.readFile(filePath);
+  } catch (err) {
+    throw makeError('template', '无法读取这个 Excel 文件，请确认文件未损坏且不是加密文件。');
+  }
+  return parseTemplateWorkbook(wb, { defaultYear });
+}
+
+function readGuideMetaFromWorkbook(wb) {
+  const gs = wb.getWorksheet(GUIDE_SHEET);
+  if (!gs) return {};
+  const meta = {};
+  for (let r = 1; r <= Math.min(gs.rowCount || 20, 40); r++) {
+    const k = String(plainValue(gs.getCell(`A${r}`).value) || '').trim();
+    const v = plainValue(gs.getCell(`B${r}`).value);
+    if (k === '方案名称' || k === '在线表格' || k === '工作表') {
+      meta[k] = v === undefined || v === null ? '' : String(v).trim();
+    }
+  }
+  return meta;
+}
+
 /** 读取模板「填写说明」里记录的方案名称、在线链接等工作簿元信息（用于自动识别模板属于哪个方案） */
 async function readTemplateMeta(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return {};
   try {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(filePath);
-    const gs = wb.getWorksheet(GUIDE_SHEET);
-    if (!gs) return {};
-    const meta = {};
-    for (let r = 1; r <= Math.min(gs.rowCount || 20, 40); r++) {
-      const k = String(plainValue(gs.getCell(`A${r}`).value) || '').trim();
-      const v = plainValue(gs.getCell(`B${r}`).value);
-      if (k === '方案名称' || k === '在线表格' || k === '工作表') {
-        meta[k] = v === undefined || v === null ? '' : String(v).trim();
-      }
-    }
-    return meta;
+    return readGuideMetaFromWorkbook(wb);
   } catch (_) {
     return {};
   }
+}
+
+/** 一次读取工作簿同时得到「填写说明元信息」与「填报数据解析结果」，供文件夹自动导入复用，避免同一文件解析两次 */
+async function readTemplateBundle(filePath, { defaultYear } = {}) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { meta: {}, parsed: null, parseError: '找不到模板文件，请重新选择。' };
+  }
+  let wb;
+  try {
+    wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(filePath);
+  } catch (_) {
+    return { meta: {}, parsed: null, parseError: '无法读取这个 Excel 文件，请确认文件未损坏且不是加密文件。' };
+  }
+  let meta = {};
+  try {
+    meta = readGuideMetaFromWorkbook(wb);
+  } catch (_) {
+    meta = {};
+  }
+  let parsed = null;
+  let parseError = '';
+  try {
+    parsed = parseTemplateWorkbook(wb, { defaultYear });
+  } catch (err) {
+    parseError = (err && err.message) || String(err);
+  }
+  return { meta, parsed, parseError };
 }
 
 /** 解析 CSV（自动识别逗号/制表符，支持双引号转义）为二维文本数组 */
@@ -615,6 +653,8 @@ class FillService {
     this.wps = wps;
     this.store = store;
     this.previewCache = new Map();
+    this.gateway = new SheetGateway({ wps });
+    this.recheckAgeMs = DEFAULT_RECHECK_AGE_MS;
   }
 
   async generateTemplate({ schemeId, scheme, startDate, endDate, filePath }) {
@@ -632,18 +672,50 @@ class FillService {
     return result;
   }
 
+  /**
+   * 读取一个矩形区域并按 (row:col) 汇总为 Map。
+   * 面积超过 maxCells 时按行分块并有限并发读取（替代逐行串行 + sleep 的退化路径）。
+   */
+  async _readAreaGrid(fileId, sheetId, { rowFrom, rowTo, colFrom, colTo }, { maxCells = 20000, concurrency = 4 } = {}) {
+    const grid = new Map();
+    const rf = Math.max(0, Number(rowFrom) || 0);
+    const cf = Math.max(0, Number(colFrom) || 0);
+    const rt = Math.max(rf, Number(rowTo) || 0);
+    const ct = Math.max(cf, Number(colTo) || 0);
+    const cols = ct - cf + 1;
+    const rows = rt - rf + 1;
+    if (cols <= 0 || rows <= 0) return grid;
+    const merge = (list) => {
+      for (const c of list || []) {
+        if (!Number.isFinite(c.row) || !Number.isFinite(c.col)) continue;
+        grid.set(`${c.row}:${c.col}`, c);
+      }
+    };
+    if (rows * cols <= maxCells) {
+      merge(await this.wps.getRange(fileId, sheetId, { rowFrom: rf, rowTo: rt, colFrom: cf, colTo: ct }));
+      return grid;
+    }
+    const rowsPerChunk = Math.max(1, Math.floor(maxCells / cols));
+    const chunks = [];
+    for (let r = rf; r <= rt; r += rowsPerChunk) {
+      chunks.push({ rowFrom: r, rowTo: Math.min(rt, r + rowsPerChunk - 1), colFrom: cf, colTo: ct });
+    }
+    let next = 0;
+    const worker = async () => {
+      while (next < chunks.length) {
+        const ch = chunks[next++];
+        merge(await this.wps.getRange(fileId, sheetId, ch));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, () => worker()));
+    return grid;
+  }
+
   async _loadOnlineContext(scheme) {
     const linkUrl = scheme.linkUrl || '';
     if (typeof this.wps.setLink === 'function') this.wps.setLink(linkUrl);
     let fileId = scheme.fileId || '';
-    if (linkUrl) {
-      try {
-        const meta = await this.wps.resolveLink(linkUrl);
-        fileId = meta.fileId;
-      } catch (err) {
-        if (!fileId) throw err;
-      }
-    }
+    // 方案已保存 fileId 时直接复用，不再每次预览都调用 drive.get_share_info 解析链接
     if (!fileId) {
       if (!linkUrl) throw makeError('scheme', '方案里还没有在线表格链接或文件 ID，请先到「填表方案」解析表格。');
       const meta = await this.wps.resolveLink(linkUrl);
@@ -655,11 +727,31 @@ class FillService {
     const headerRow = Math.max(1, parseInt(scheme.headerRow, 10) || 1);
     const labelCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
     const hRow = headerRow - 1;
+    const lCol = labelCol - 1;
     let dateColumns = [];
     let headerSample = [];
-    if (!sheet.empty && hRow <= lastRow) {
-      const cells = await this.wps.getRange(fileId, sheet.sheetId, { rowFrom: hRow, rowTo: hRow, colFrom: 0, colTo: lastCol });
-      const grid = toGrid(cells);
+    let grid = new Map();
+    let snapshotOk = false;
+    // 快照范围：表头行 + 指标标签列（与原 _readOnlineLabels 一致到第 300 行）+ 方案涉及的行
+    const schemeRowNumbers = (scheme.rows || []).map((r) => Number(r.row) || 0).filter((n) => n >= 1);
+    const maxSchemeRow = schemeRowNumbers.length ? Math.max(...schemeRowNumbers) : 0;
+    const snapshotRowTo = Math.max(hRow, Math.min(lastRow, 300), maxSchemeRow - 1, 0);
+    const snapshotColTo = Math.max(lastCol, lCol, 0);
+    if (sheet.empty) {
+      snapshotOk = true;
+    } else if (hRow <= lastRow) {
+      try {
+        grid = await this._readAreaGrid(fileId, sheet.sheetId, { rowFrom: 0, rowTo: snapshotRowTo, colFrom: 0, colTo: snapshotColTo });
+        snapshotOk = true;
+      } catch (err) {
+        if (err instanceof WpsError && (err.code === 400000003 || err.code === 400000002)) {
+          snapshotOk = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (snapshotOk && !sheet.empty) {
       for (let c = 0; c <= lastCol; c++) {
         const text = gridText(grid, hRow, c);
         if (!text) continue;
@@ -674,61 +766,58 @@ class FillService {
         }
       }
     }
-    return { fileId, sheets, sheet, lastCol, lastRow, headerRow, labelCol, dateColumns, headerSample };
+    return { fileId, sheets, sheet, lastCol, lastRow, headerRow, labelCol, dateColumns, headerSample, grid, snapshotOk, snapshotRowTo, snapshotColTo };
   }
 
-  async _readCellMap(fileId, sheetId, cells) {
+  async _readCellMap(fileId, sheetId, cells, online = null) {
     const map = new Map();
     if (!cells.length) return map;
+    // 预览阶段直接复用整区快照，无需额外网络读取
+    if (online && online.snapshotOk && online.grid) {
+      for (const c of cells) {
+        const cell = online.grid.get(`${c.row - 1}:${c.col - 1}`);
+        map.set(c.cellRef, cell ? (cell.text !== '' ? cell.text : cell.original) : '');
+      }
+      return map;
+    }
     const rows = [...new Set(cells.map((c) => c.row))].sort((a, b) => a - b);
     const cols = [...new Set(cells.map((c) => c.col))].sort((a, b) => a - b);
     const minRow = rows[0];
     const maxRow = rows[rows.length - 1];
     const minCol = cols[0];
     const maxCol = cols[cols.length - 1];
-    const area = (maxRow - minRow + 1) * (maxCol - minCol + 1);
-    const collect = (list) => {
-      const g = toGrid(list);
-      for (const c of cells) {
-        const ref = cellRef(c.row, c.col);
-        if (map.has(ref)) continue;
-        const cell = g.get(`${c.row - 1}:${c.col - 1}`);
-        map.set(ref, cell ? (cell.text !== '' ? cell.text : cell.original) : '');
-      }
-    };
-    if (area <= 30000) {
-      const list = await this.wps.getRange(fileId, sheetId, {
-        rowFrom: minRow - 1,
-        rowTo: maxRow - 1,
-        colFrom: minCol - 1,
-        colTo: maxCol - 1,
-      });
-      collect(list);
-    } else {
-      // 范围过大时按行读取
-      for (const row of rows) {
-        const rowCells = cells.filter((c) => c.row === row);
-        const rMin = Math.min(...rowCells.map((c) => c.col));
-        const rMax = Math.max(...rowCells.map((c) => c.col));
-        const list = await this.wps.getRange(fileId, sheetId, {
-          rowFrom: row - 1,
-          rowTo: row - 1,
-          colFrom: rMin - 1,
-          colTo: rMax - 1,
-        });
-        const g = toGrid(list);
-        for (const c of rowCells) {
-          const cell = g.get(`${c.row - 1}:${c.col - 1}`);
-          map.set(cellRef(c.row, c.col), cell ? (cell.text !== '' ? cell.text : cell.original) : '');
-        }
-        await sleep(120);
-      }
+    // 大区域按行分块并行读取，避免逐行调用 + 固定等待
+    const grid = await this._readAreaGrid(fileId, sheetId, {
+      rowFrom: minRow - 1,
+      rowTo: maxRow - 1,
+      colFrom: minCol - 1,
+      colTo: maxCol - 1,
+    });
+    for (const c of cells) {
+      const cell = grid.get(`${c.row - 1}:${c.col - 1}`);
+      map.set(c.cellRef, cell ? (cell.text !== '' ? cell.text : cell.original) : '');
     }
     return map;
   }
 
   async _readOnlineLabels(online, scheme) {
     const lCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
+    if (online && online.snapshotOk && online.grid) {
+      const seen = new Set();
+      const out = [];
+      const maxRow = Math.min(online.snapshotRowTo, 300);
+      for (let r = 0; r <= maxRow; r++) {
+        const text = gridText(online.grid, r, lCol - 1);
+        if (!text) continue;
+        const row = r + 1;
+        const k = `${row}:${text}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ row, label: text });
+      }
+      if (out.length) return out.sort((a, b) => a.row - b.row);
+      return (scheme.rows || []).map((r) => ({ row: r.row, label: r.label }));
+    }
     try {
       const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
         rowFrom: 0,
@@ -761,6 +850,23 @@ class FillService {
     const result = new Map();
     const rows = [...(resolved ? resolved.values() : [])].filter((r) => r.enabled && !r.formula).map((r) => r.row);
     if (!rows.length) return result;
+    if (online && online.snapshotOk && online.grid) {
+      for (const dk of dateKeys) {
+        const prevKey = shiftDateKey(dk, -1);
+        const matches = matchDateColumns(prevKey, dateMap);
+        if (matches.length !== 1) continue;
+        const col = matches[0].col;
+        const m = new Map();
+        for (const row of rows) {
+          const c = online.grid.get(`${row - 1}:${col - 1}`);
+          const raw = c ? (c.text !== '' ? c.text : c.original) : '';
+          const n = parseNumber(raw);
+          if (n !== null) m.set(row, n);
+        }
+        result.set(dk, m);
+      }
+      return result;
+    }
     for (const dk of dateKeys) {
       const prevKey = shiftDateKey(dk, -1);
       const matches = matchDateColumns(prevKey, dateMap);
@@ -785,7 +891,9 @@ class FillService {
     return result;
   }
 
-  async previewImport({ schemeId, filePath, skipExisting = false, writeMode, sourceType = 'auto', grid = null }) {
+  async previewImport({ schemeId, filePath, skipExisting = false, writeMode, sourceType = 'auto', grid = null, templateData = null, batchItems = null }) {
+    const startedAt = Date.now();
+    const callsStart = this.wps.getCallCount ? this.wps.getCallCount() : 0;
     const scheme = this.store.getScheme(schemeId);
     if (!scheme) throw makeError('scheme', '找不到这个填表方案，请重新选择。');
     const manualRows = (scheme.rows || []).filter((r) => r.enabled !== false && !String(r.formula || '').trim());
@@ -803,7 +911,41 @@ class FillService {
     /* 1. 解析数据源：官方模板优先；任意 Excel/CSV 自动按宽表/长表布局识别 */
     let parsed = null;
     let layout = 'template';
-    if (sourceType === 'generic') {
+    let batchFiles = [];
+    if (Array.isArray(batchItems) && batchItems.length) {
+      // 批量模式：同方案多个模板合并为一个写入计划（一次读表 + 一次写入 + 一次校验）
+      const year = new Date().getFullYear();
+      const entries = [];
+      const issues = [];
+      const skipped = [];
+      let totalRows = 0;
+      for (const it of batchItems) {
+        const base = path.basename(it.filePath || '数据源');
+        batchFiles.push(base);
+        let pd = null;
+        if (it.templateData && it.templateData.parsed) {
+          pd = it.templateData.parsed;
+        } else if (it.templateData && it.templateData.parseError) {
+          throw makeError('template', `${base}：${it.templateData.parseError}`);
+        } else {
+          try {
+            pd = await parseTemplateFile(it.filePath, { defaultYear: year });
+          } catch (err) {
+            if (sourceType !== 'auto') throw err;
+            const dataGrid = it.grid || await readAnyDataGrid(it.filePath);
+            const g = parseGenericGrid(dataGrid, { defaultYear: year });
+            if (g.layout === 'unknown') throw err;
+            pd = { entries: g.entries, issues: g.issues, skipped: [], skippedBlank: g.skippedBlank, totalRows: (dataGrid || []).length };
+          }
+        }
+        for (const e of pd.entries || []) entries.push({ ...e, sourceFile: base });
+        for (const it2 of pd.issues || []) issues.push({ ...it2, sourceFile: base });
+        for (const sk of pd.skipped || []) skipped.push({ ...sk, sourceFile: base });
+        totalRows += pd.totalRows || 0;
+      }
+      parsed = { entries, issues, skipped, skippedBlank: skipped.length, totalRows };
+      layout = 'template';
+    } else if (sourceType === 'generic') {
       const dataGrid = grid || await readAnyDataGrid(filePath);
       const g = parseGenericGrid(dataGrid, { defaultYear: new Date().getFullYear() });
       layout = g.layout;
@@ -811,7 +953,13 @@ class FillService {
       if (layout === 'unknown') throw makeError('template', (g.issues[0] && g.issues[0].message) || '无法识别数据文件布局。');
     } else {
       try {
-        parsed = await parseTemplateFile(filePath, { defaultYear: new Date().getFullYear() });
+        if (templateData && templateData.parsed) {
+          parsed = templateData.parsed;
+        } else if (templateData && templateData.parseError) {
+          throw makeError('template', templateData.parseError);
+        } else {
+          parsed = await parseTemplateFile(filePath, { defaultYear: new Date().getFullYear() });
+        }
       } catch (err) {
         if (sourceType !== 'auto') throw err;
         const dataGrid = grid || await readAnyDataGrid(filePath);
@@ -893,7 +1041,7 @@ class FillService {
     });
 
     /* 6. 读取当前值并应用写入策略 */
-    const currentMap = cells.length ? await this._readCellMap(online.fileId, online.sheet.sheetId, cells) : new Map();
+    const currentMap = cells.length ? await this._readCellMap(online.fileId, online.sheet.sheetId, cells, online) : new Map();
     let overwriteCount = 0;
     let sameCount = 0;
     let skipExistingCount = 0;
@@ -925,13 +1073,18 @@ class FillService {
       const rows = [...new Set(cells.map((c) => c.row))].sort((a, b) => a - b);
       const lCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
       try {
-        const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
-          rowFrom: rows[0] - 1,
-          rowTo: rows[rows.length - 1] - 1,
-          colFrom: lCol - 1,
-          colTo: lCol - 1,
-        });
-        const g = toGrid(list);
+        let g;
+        if (online.snapshotOk && online.grid) {
+          g = online.grid;
+        } else {
+          const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
+            rowFrom: rows[0] - 1,
+            rowTo: rows[rows.length - 1] - 1,
+            colFrom: lCol - 1,
+            colTo: lCol - 1,
+          });
+          g = toGrid(list);
+        }
         for (const r of rows) {
           const def = effectiveScheme.rows.find((x) => x.row === r);
           if (!def || def.formula) continue;
@@ -954,7 +1107,8 @@ class FillService {
       previewId,
       schemeId: scheme.id,
       schemeName: scheme.name,
-      fileName: path.basename(filePath || '数据源'),
+      fileName: batchFiles.length ? `${batchFiles.length} 个文件` : path.basename(filePath || '数据源'),
+      batchFiles,
       filePath: filePath || '',
       layout,
       skipExisting: skipExistingMode,
@@ -998,6 +1152,8 @@ class FillService {
       },
       canWrite,
       createdAt: Date.now(),
+      durationMs: Date.now() - startedAt,
+      apiCalls: this.wps.getCallCount ? this.wps.getCallCount() - callsStart : 0,
     };
 
     this.previewCache.set(previewId, {
@@ -1038,7 +1194,8 @@ class FillService {
       throw makeError('preview', '预览中仍有错误，请先修正模板并重新导入，暂时不能写入。');
     }
     const start = Date.now();
-    const cells = plan.cells;
+    const callsStart = this.wps.getCallCount ? this.wps.getCallCount() : 0;
+    let cells = plan.cells;
     const newColumns = Array.isArray(plan.newColumns) ? plan.newColumns : [];
     if (typeof this.wps.setLink === 'function') this.wps.setLink(plan.linkUrl || '');
     await this.wps.ensureAccessToken();
@@ -1047,99 +1204,90 @@ class FillService {
     const headerFailed = [];
     let authOrPermissionError = null;
 
-    /* 0. 自动新增日期列：先把日期表头写到在线表头行，再写数据 */
-    if (newColumns.length) {
-      const headerData = newColumns.map((nc) => {
-        let formula = String(nc.header);
-        if (/^[=+\-@]/.test(formula)) formula = `'${formula}`;
-        return {
-          op_type: 'cell_operation_type_formula',
-          row_from: nc.row - 1,
-          row_to: nc.row - 1,
-          col_from: nc.col - 1,
-          col_to: nc.col - 1,
-          formula,
-        };
-      });
+    /* 写前复核：预览放置较久且为「只填空白 / 仅写变化」时，先读一次目标格，
+       已被他人填写的按规则跳过，避免覆盖并发编辑；预览后立即执行则不复核，零额外开销 */
+    let precheckSkipped = 0;
+    if (plan.skipExisting && cells.length && Date.now() - (plan.createdAt || 0) > this.recheckAgeMs) {
       try {
-        await this.wps.batchUpdate(plan.fileId, plan.sheetId, headerData);
-        await sleep(180);
-      } catch (err) {
-        const reason = err && err.message ? err.message : String(err);
-        for (const nc of newColumns) {
-          headerFailed.push({
-            cellRef: `${colLetter(nc.col)}${nc.row}`,
-            date: nc.date,
-            label: '自动补列日期表头',
-            reason,
-          });
+        const curMap = await this._readCellMap(plan.fileId, plan.sheetId, cells);
+        const kept = [];
+        for (const c of cells) {
+          if (String(curMap.get(c.cellRef) || '').trim() !== '') precheckSkipped++;
+          else kept.push(c);
         }
-        if (err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission')) {
-          authOrPermissionError = err;
-          for (const c of cells) {
-            failed.push({ cellRef: c.cellRef, date: c.date, label: c.label, reason: err.message });
-          }
-        }
+        cells = kept;
+      } catch (_) {
+        /* 复核读取失败不阻断写入，按预览结果继续 */
       }
     }
 
-    const chunks = [];
-    if (!authOrPermissionError) {
-      for (let i = 0; i < cells.length; i += BATCH_SIZE) chunks.push(cells.slice(i, i + BATCH_SIZE));
-    }
+    const headerOps = newColumns.map((nc) => {
+      let formula = String(nc.header);
+      if (/^[=+\-@]/.test(formula)) formula = `'${formula}`;
+      return {
+        op_type: 'cell_operation_type_formula',
+        row_from: nc.row - 1,
+        row_to: nc.row - 1,
+        col_from: nc.col - 1,
+        col_to: nc.col - 1,
+        formula,
+      };
+    });
+    const cellOps = cells.map((c) => {
+      let formula = String(c.value);
+      if (c.type === 'text' && /^[=+\-@]/.test(formula)) formula = `'${formula}`;
+      return {
+        op_type: 'cell_operation_type_formula',
+        row_from: c.row - 1,
+        row_to: c.row - 1,
+        col_from: c.col - 1,
+        col_to: c.col - 1,
+        formula,
+      };
+    });
+    const dataOps = [...headerOps, ...cellOps];
+    const fmtSpec = normalizeStyleSpec(plan.styleSpec);
+    const fmtInfo = buildFormatOps(cells, fmtSpec);
+    const formatOps = fmtInfo.ops;
+    const isAuthErr = (err) =>
+      err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate');
+    let styleAppliedCount = 0;
+    const styleFailed = [];
 
-    for (const chunk of chunks) {
-      const rangeData = chunk.map((c) => {
-        let formula = c.type === 'text' ? String(c.value) : String(c.value);
-        if (c.type === 'text' && /^[=+\-@]/.test(formula)) formula = `'${formula}`;
-        return {
-          op_type: 'cell_operation_type_formula',
-          row_from: c.row - 1,
-          row_to: c.row - 1,
-          col_from: c.col - 1,
-          col_to: c.col - 1,
-          formula,
-        };
-      });
-      try {
-        await this.wps.batchUpdate(plan.fileId, plan.sheetId, rangeData);
-      } catch (err) {
-        const reason = err && err.message ? err.message : String(err);
-        for (const c of chunk) failed.push({ cellRef: c.cellRef, date: c.date, label: c.label, reason });
-        if (err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission')) {
-          authOrPermissionError = err;
-          break;
+    /* 写入：交由 SheetGateway 统一处理（合并单批 / 大批量分批 + 二分重试 / 样式失败不阻断数据） */
+    const recordFailure = (startIdx, endIdx, reason) => {
+      if (startIdx < headerOps.length) {
+        for (let i = startIdx; i < Math.min(endIdx, headerOps.length); i++) {
+          const nc = newColumns[i];
+          headerFailed.push({ cellRef: `${colLetter(nc.col)}${nc.row}`, date: nc.date, label: '自动补列日期表头', reason });
         }
       }
-      await sleep(180);
-    }
-
-    // 如果中途鉴权/权限失败，剩余分块记为失败
-    if (authOrPermissionError) {
-      const failedRefs = new Set(failed.map((f) => f.cellRef));
-      for (const c of cells) {
-        if (!failedRefs.has(c.cellRef)) {
-          failed.push({ cellRef: c.cellRef, date: c.date, label: c.label, reason: authOrPermissionError.message });
-        }
+      for (let i = Math.max(startIdx, headerOps.length); i < endIdx; i++) {
+        const c = cells[i - headerOps.length];
+        if (c) failed.push({ cellRef: c.cellRef, date: c.date, label: c.label, reason });
       }
-    }
+    };
+    const gwRes = await this.gateway.write({
+      fileId: plan.fileId,
+      sheetId: plan.sheetId,
+      dataOps,
+      formatOps,
+      recordFailure,
+      isFatal: isAuthErr,
+    });
+    styleAppliedCount = gwRes.styleAppliedCount;
+    for (const sf of gwRes.styleFailed) styleFailed.push(sf);
+    if (gwRes.authError) authOrPermissionError = gwRes.authError;
 
-    // 回读校验
+    // 回读校验：按结果自适应轮询，取代固定 900ms 等待
     let verified = 0;
     const mismatches = [];
     const failedRefs = new Set(failed.map((f) => f.cellRef));
     const cellsToVerify = cells.filter((c) => !failedRefs.has(c.cellRef));
     if (cellsToVerify.length) {
-      await sleep(900);
-      let actualMap = new Map();
-      try {
-        actualMap = await this._readCellMap(plan.fileId, plan.sheetId, cellsToVerify);
-      } catch (err) {
-        for (const c of cellsToVerify) {
-          mismatches.push({ cellRef: c.cellRef, date: c.date, label: c.label, expected: c.displayValue, actual: `回读失败：${err.message}` });
-        }
-      }
-      if (actualMap.size || !mismatches.length) {
+      const verifyFrom = (actualMap) => {
+        let okCount = 0;
+        const bad = [];
         for (const c of cellsToVerify) {
           const actualRaw = actualMap.get(c.cellRef) || '';
           let ok;
@@ -1151,9 +1299,9 @@ class FillService {
           } else {
             ok = valuesEqual(c.value, actualRaw, 'number');
           }
-          if (ok) verified++;
+          if (ok) okCount++;
           else {
-            mismatches.push({
+            bad.push({
               cellRef: c.cellRef,
               date: c.date,
               label: c.label,
@@ -1162,27 +1310,34 @@ class FillService {
             });
           }
         }
-      }
-    }
-
-    /* 强制样式与数字格式：数据写入后对目标格应用 format 操作 */
-    let styleAppliedCount = 0;
-    const styleFailed = [];
-    const fmtSpec = normalizeStyleSpec(plan.styleSpec);
-    const fmtInfo = buildFormatOps(cells, fmtSpec);
-    if (fmtInfo.ops.length) {
-      const fmtChunks = [];
-      for (let i = 0; i < fmtInfo.ops.length; i += BATCH_SIZE) fmtChunks.push(fmtInfo.ops.slice(i, i + BATCH_SIZE));
-      for (const chunk of fmtChunks) {
+        return { okCount, bad };
+      };
+      const deadline = Date.now() + 5000;
+      let waitMs = 150;
+      let lastReadError = null;
+      let first = true;
+      for (;;) {
+        if (!first) await sleep(waitMs);
+        first = false;
         try {
-          await this.wps.batchFormat(plan.fileId, plan.sheetId, chunk);
-          styleAppliedCount += chunk.reduce((n, op) => n + (op.col_to - op.col_from + 1), 0);
+          const actualMap = await this._readCellMap(plan.fileId, plan.sheetId, cellsToVerify);
+          lastReadError = null;
+          const check = verifyFrom(actualMap);
+          verified = check.okCount;
+          mismatches.length = 0;
+          mismatches.push(...check.bad);
+          if (!check.bad.length || Date.now() >= deadline) break;
         } catch (err) {
-          const reason = err && err.message ? err.message : String(err);
-          styleFailed.push({ cellRef: `样式区间${chunk[0].row_from + 1}行`, reason });
-          if (err instanceof WpsError && (err.kind === 'auth' || err.kind === 'permission')) break;
+          lastReadError = err;
+          if (Date.now() >= deadline) break;
         }
-        await sleep(180);
+        waitMs = Math.min(900, Math.round(waitMs * 1.6));
+      }
+      if (lastReadError && !mismatches.length) {
+        for (const c of cellsToVerify) {
+          mismatches.push({ cellRef: c.cellRef, date: c.date, label: c.label, expected: c.displayValue, actual: `回读失败：${lastReadError.message}` });
+        }
+        verified = 0;
       }
     }
 
@@ -1210,9 +1365,11 @@ class FillService {
       styleFailedCount: styleFailed.length,
       styleSummary: plan.styleSummary || '',
       writeMode: plan.writeMode,
+      precheckSkipped,
       failed: allFailures.slice(0, 50),
       mismatches: mismatches.slice(0, 50),
       durationMs: Date.now() - start,
+      apiCalls: this.wps.getCallCount ? this.wps.getCallCount() - callsStart : 0,
       sheetName: plan.sheetName,
       fileId: plan.fileId,
       linkUrl: plan.linkUrl,
@@ -1226,6 +1383,7 @@ class FillService {
     if (rowCorrectionCount) extras.push(`行号智能校正 ${rowCorrectionCount} 处`);
     if (styleAppliedCount) extras.push(`强制样式 ${styleAppliedCount} 格${plan.styleSummary ? `（${plan.styleSummary}）` : ''}`);
     if (plan.skippedExistingCount) extras.push(`只填空白跳过 ${plan.skippedExistingCount} 格`);
+    if (precheckSkipped) extras.push(`写前复核跳过 ${precheckSkipped} 格（已被他人填写）`);
     this.store.addHistory({
       type: 'write',
       status,
@@ -1235,6 +1393,8 @@ class FillService {
       detail: allFailures.length ? allFailures[0].reason : mismatches.length ? `${mismatches[0].cellRef} 期望 ${mismatches[0].expected}，实际 ${mismatches[0].actual}` : `工作表「${plan.sheetName}」`,
       count: total,
       verified,
+      durationMs: result.durationMs,
+      apiCalls: result.apiCalls,
     });
 
     this.previewCache.delete(previewId);
@@ -1254,12 +1414,8 @@ class FillService {
     try {
       if (typeof this.wps.setLink === 'function') this.wps.setLink(scheme.linkUrl || '');
       let fid = scheme.fileId || '';
-      if (scheme.linkUrl) {
-        try {
-          fid = (await this.wps.resolveLink(scheme.linkUrl)).fileId;
-        } catch (err) {
-          if (!fid) throw err;
-        }
+      if (!fid && scheme.linkUrl) {
+        fid = (await this.wps.resolveLink(scheme.linkUrl)).fileId;
       }
       const sheets = await this.wps.getSheets(fid);
       return { ok: true, message: `连接成功：可读取「${scheme.name}」的 ${sheets.length} 个工作表，表格权限正常。` };
@@ -1275,6 +1431,7 @@ module.exports = {
   generateTemplateFile,
   parseTemplateFile,
   readTemplateMeta,
+  readTemplateBundle,
   buildTemplateFileName,
   safeFileName,
   sheetBounds,

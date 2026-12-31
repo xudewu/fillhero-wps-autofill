@@ -194,6 +194,8 @@ class KdocsCliBridge {
     this._cliSpecWarning = loaded.warning;
     this._cliPath = null;
     this._cliProbeCache = { time: 0, path: null };
+    // 二进制校验缓存：同一路径且 mtime/size 未变化时跳过 13MB 文件的重复 SHA256
+    this._verifiedBinary = null;
     this._downloadPromise = null;
     this._cliProgress = { downloading: false, percent: 0, received: 0, total: 0, error: '' };
     this._cliListener = null;
@@ -230,6 +232,7 @@ class KdocsCliBridge {
     if (changed) {
       this._cliPath = null;
       this._cliProbeCache = { time: 0, path: null };
+      this._verifiedBinary = null;
     }
     return this.getCliStatus();
   }
@@ -252,20 +255,34 @@ class KdocsCliBridge {
     };
   }
 
+  /** 校验候选二进制是否与当前锁定版本 SHA256 一致（带 mtime+size 缓存，避免每次调用重读 13MB） */
+  _isVerifiedBinary(p) {
+    if (!p) return false;
+    try {
+      const st = fs.statSync(p);
+      const c = this._verifiedBinary;
+      if (c && c.path === p && c.mtimeMs === st.mtimeMs && c.size === st.size && c.sha256 === this._cliSpec.exeSha256) {
+        return true;
+      }
+      if (!st.isFile()) return false;
+      const actual = sha256Hex(fs.readFileSync(p));
+      if (actual !== this._cliSpec.exeSha256) return false;
+      this._verifiedBinary = { path: p, mtimeMs: st.mtimeMs, size: st.size, sha256: actual };
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   _probeLocalBinary() {
     const now = Date.now();
     if (this._cliPath && fs.existsSync(this._cliPath)) return this._cliPath;
     if (now - this._cliProbeCache.time < 3000) return this._cliProbeCache.path;
     let found = null;
     for (const p of this._candidatePaths()) {
-      try {
-        if (!p || !fs.existsSync(p)) continue;
-        if (sha256Hex(fs.readFileSync(p)) === this._cliSpec.exeSha256) {
-          found = p;
-          break;
-        }
-      } catch (_) {
-        /* next */
+      if (this._isVerifiedBinary(p)) {
+        found = p;
+        break;
       }
     }
     this._cliProbeCache = { time: now, path: found };
@@ -304,20 +321,18 @@ class KdocsCliBridge {
   }
 
   async ensureBinary({ force = false } = {}) {
-    if (force) this._cliPath = null;
+    if (force) {
+      this._cliPath = null;
+      this._verifiedBinary = null;
+    }
     for (const p of this._candidatePaths()) {
-      try {
-        if (!p || !fs.existsSync(p)) continue;
-        if (sha256Hex(fs.readFileSync(p)) === this._cliSpec.exeSha256) {
-          this._cliPath = p;
-          this._cliProbeCache = { time: Date.now(), path: p };
-          if (this._cliProgress.error || this._cliProgress.percent !== 100) {
-            this._emitCli({ downloading: false, error: '', percent: 100 });
-          }
-          return p;
+      if (this._isVerifiedBinary(p)) {
+        this._cliPath = p;
+        this._cliProbeCache = { time: Date.now(), path: p };
+        if (this._cliProgress.error || this._cliProgress.percent !== 100) {
+          this._emitCli({ downloading: false, error: '', percent: 100 });
         }
-      } catch (_) {
-        /* try next candidate */
+        return p;
       }
     }
     if (!this.userDataDir) {
@@ -425,6 +440,12 @@ class KdocsCliBridge {
       fs.renameSync(tmp, target);
       this._cliPath = target;
       this._cliProbeCache = { time: Date.now(), path: target };
+      try {
+        const st = fs.statSync(target);
+        this._verifiedBinary = { path: target, mtimeMs: st.mtimeMs, size: st.size, sha256: spec.exeSha256 };
+      } catch (_) {
+        /* ignore */
+      }
       this._emitCli({ downloading: false, error: '', percent: 100 });
       return target;
     } catch (err) {
@@ -486,7 +507,7 @@ class KdocsCliBridge {
 
     if (out.code !== 0 || out.isTimeout) {
       const errJson = parseJsonLoose(out.stderr);
-      throw mapCliError({
+      const mapped = mapCliError({
         code: errJson && errJson.code !== undefined ? Number(errJson.code) : undefined,
         message: errJson && (errJson.message || errJson.msg) ? String(errJson.message || errJson.msg) : '',
         stderrText: out.stderr,
@@ -494,6 +515,8 @@ class KdocsCliBridge {
         isTimeout: out.isTimeout,
         exitCode: out.code,
       });
+      if (mapped.kind === 'auth') this.invalidateAuthCache();
+      throw mapped;
     }
 
     const json = parseJsonLoose(out.stdout);
@@ -504,7 +527,9 @@ class KdocsCliBridge {
     if (json && typeof json === 'object' && !Array.isArray(json)) {
       const c = Number(json.code);
       if (json.error || [400006, 429001, 429002, 403, 403001].includes(c)) {
-        throw mapCliError({ code: c || undefined, message: json.message || json.msg || String(json.error || ''), stderrText: out.stderr, stdoutText: out.stdout });
+        const mapped = mapCliError({ code: c || undefined, message: json.message || json.msg || String(json.error || ''), stderrText: out.stderr, stdoutText: out.stdout });
+        if (mapped.kind === 'auth') this.invalidateAuthCache();
+        throw mapped;
       }
     }
     return json;
@@ -513,7 +538,9 @@ class KdocsCliBridge {
   /** 查询密钥链中的登录状态（绝不向外返回 token 字符串） */
   async getAuthStatus({ verify = false, force = false } = {}) {
     const now = Date.now();
-    if (!force && !verify && this._authStatusCache.value && now - this._authStatusCache.time < 10000) {
+    // 登录态会话缓存：非强制校验结果缓存 5 分钟，登录/登出/接口返回鉴权错误时立即失效
+    const AUTH_CACHE_TTL = 5 * 60 * 1000;
+    if (!force && !verify && this._authStatusCache.value && now - this._authStatusCache.time < AUTH_CACHE_TTL) {
       return this._authStatusCache.value;
     }
     await this.ensureBinary();

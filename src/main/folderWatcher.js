@@ -18,7 +18,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readTemplateMeta, safeFileName } = require('./templateService');
+const { readTemplateMeta, readTemplateBundle, safeFileName } = require('./templateService');
 
 const ARCHIVE_OK_DIR = '已归档';
 const ARCHIVE_FAIL_DIR = '需处理';
@@ -27,9 +27,25 @@ function normLink(s) {
   return String(s || '').trim().replace(/\/+$/, '');
 }
 
+/** 有限并发执行异步任务，保持结果顺序 */
+async function mapPool(items, limit, fn) {
+  const list = Array.isArray(items) ? items : [];
+  const out = new Array(list.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const i = next++;
+      out[i] = await fn(list[i], i);
+    }
+  };
+  const n = Math.min(Math.max(1, Number(limit) || 1), list.length || 1);
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return out;
+}
+
 /** 识别一个模板文件对应的填表方案。返回 { scheme, meta, reason } */
-async function matchSchemeForTemplate(filePath, schemes = []) {
-  const meta = await readTemplateMeta(filePath);
+async function matchSchemeForTemplate(filePath, schemes = [], { templateData = null } = {}) {
+  const meta = templateData && templateData.meta ? templateData.meta : await readTemplateMeta(filePath);
   const metaLink = normLink(meta['在线表格']);
   const metaName = String(meta['方案名称'] || '').trim();
   const list = Array.isArray(schemes) ? schemes : [];
@@ -75,6 +91,8 @@ class FolderWatchService {
     this.stableMs = Math.max(0, Number(stableMs));
     this.onStatus = onStatus;
     this.timer = null;
+    this.fsWatcher = null;
+    this._watchDebounce = null;
     this.scanning = false;
     this.seenFiles = new Map();
     this.lastSummary = { archived: 0, failed: 0 };
@@ -104,6 +122,7 @@ class FolderWatchService {
       enabled: c.enabled,
       skipExisting: c.skipExisting,
       running: !!this.timer,
+      watching: !!this.fsWatcher,
       scanning: !!this.scanning,
       intervalMs: this.intervalMs,
       archiveOkDirName: ARCHIVE_OK_DIR,
@@ -123,6 +142,47 @@ class FolderWatchService {
     this.state.recent = [item, ...(this.state.recent || [])].slice(0, 20);
   }
 
+  _startFsWatch(folder) {
+    this._stopFsWatch();
+    try {
+      const w = fs.watch(folder, { persistent: false }, () => {
+        if (this._watchDebounce) clearTimeout(this._watchDebounce);
+        this._watchDebounce = setTimeout(() => {
+          this._watchDebounce = null;
+          this._scan().catch(() => {});
+        }, 350);
+        if (this._watchDebounce && typeof this._watchDebounce.unref === 'function') this._watchDebounce.unref();
+      });
+      w.on('error', () => {
+        try {
+          w.close();
+        } catch (_) {
+          /* ignore */
+        }
+        if (this.fsWatcher === w) this.fsWatcher = null;
+      });
+      if (typeof w.unref === 'function') w.unref();
+      this.fsWatcher = w;
+    } catch (_) {
+      this.fsWatcher = null;
+    }
+  }
+
+  _stopFsWatch() {
+    if (this._watchDebounce) {
+      clearTimeout(this._watchDebounce);
+      this._watchDebounce = null;
+    }
+    if (this.fsWatcher) {
+      try {
+        this.fsWatcher.close();
+      } catch (_) {
+        /* ignore */
+      }
+      this.fsWatcher = null;
+    }
+  }
+
   /** 根据 store 中当前设置启动、重配或停止监听（启动时与修改配置后调用） */
   syncFromSettings() {
     const c = this._cfg();
@@ -130,6 +190,7 @@ class FolderWatchService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this._stopFsWatch();
     if (!c.enabled) {
       this.state.lastMessage = c.folder ? '自动导入已关闭' : '尚未开启自动导入';
       this._emit();
@@ -140,11 +201,15 @@ class FolderWatchService {
       this._emit();
       return this.getStatus();
     }
+    // 事件驱动：文件落地即触发（防抖 350ms）；保留低频兜底扫描防止漏事件
+    this._startFsWatch(c.folder);
     this.timer = setInterval(() => {
       this._scan().catch(() => {});
     }, this.intervalMs);
     if (this.timer && typeof this.timer.unref === 'function') this.timer.unref();
-    this.state.lastMessage = `自动导入已开启：每 ${Math.round(this.intervalMs / 1000)} 秒检查一次`;
+    this.state.lastMessage = this.fsWatcher
+      ? '自动导入已开启：文件放入后立即处理（另有定时兜底扫描）'
+      : `自动导入已开启：每 ${Math.round(this.intervalMs / 1000)} 秒检查一次`;
     this._emit();
     // 启动后立即做一次扫描（不阻塞调用方）
     this._scan().catch(() => {});
@@ -156,6 +221,7 @@ class FolderWatchService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this._stopFsWatch();
     this._emit();
   }
 
@@ -199,6 +265,7 @@ class FolderWatchService {
       }).map((e) => e.name).sort();
 
       const currentSet = new Set();
+      const ready = [];
       for (const name of candidates) {
         const full = path.join(folder, name);
         currentSet.add(full);
@@ -216,24 +283,81 @@ class FolderWatchService {
         }
         if (!prev) this.seenFiles.set(full, { size: st.size, mtimeMs: st.mtimeMs });
         if (this.stableMs > 0 && nowMs - st.mtimeMs < this.stableMs) continue; // 刚写入，等文件静置稳定
+        ready.push({ full, name });
+      }
 
+      // 并发读取各就绪文件的工作簿（单次解析，meta + 填报数据一起拿到），再按方案分组
+      const bundles = await mapPool(ready, 4, async (it) => {
         try {
-          const r = await this._processOne(full, c.skipExisting);
-          if (r.archived) okCount++;
-          if (!r.archived) failCount++;
+          return { ...it, templateData: await readTemplateBundle(it.full) };
+        } catch (err) {
+          return { ...it, templateData: { meta: {}, parsed: null, parseError: (err && err.message) || String(err) } };
+        }
+      });
+      const schemes = this.store.listSchemes();
+      const groups = new Map();
+      const unmatched = [];
+      for (const it of bundles) {
+        const matched = await matchSchemeForTemplate(it.full, schemes, { templateData: it.templateData });
+        if (!matched.scheme) {
+          unmatched.push({ ...it, templateData: it.templateData });
+          continue;
+        }
+        const key = matched.scheme.id;
+        if (!groups.has(key)) groups.set(key, { scheme: matched.scheme, items: [] });
+        groups.get(key).items.push({ ...it, templateData: it.templateData });
+      }
+
+      // 任务：每个方案一组（多文件合并为一次读写）；未识别文件逐个处理（移入需处理并记录）
+      const tasks = [];
+      for (const it of unmatched) {
+        tasks.push(async () => {
+          const r = await this._processOne(it.full, c.skipExisting, it.templateData);
+          return { archived: r.archived ? 1 : 0, failed: r.archived ? 0 : 1 };
+        });
+      }
+      for (const g of groups.values()) {
+        tasks.push(async () => {
+          if (g.items.length === 1) {
+            const it = g.items[0];
+            const r = await this._processOne(it.full, c.skipExisting, it.templateData);
+            return { archived: r.archived ? 1 : 0, failed: r.archived ? 0 : 1 };
+          }
+          const r = await this._processBatch(g.scheme, g.items, c.skipExisting);
+          if (r && r.fallback) {
+            let a = 0;
+            let f = 0;
+            for (const it of g.items) {
+              const one = await this._processOne(it.full, c.skipExisting, it.templateData);
+              if (one.archived) a++;
+              else f++;
+            }
+            return { archived: a, failed: f };
+          }
+          return { archived: r.archived || 0, failed: r.failed || 0 };
+        });
+      }
+      // 不同方案/文件之间有限并发（同一方案内部已合并为单次写入）
+      const results = await mapPool(tasks, 2, async (fn) => {
+        try {
+          return await fn();
         } catch (err) {
           const code = err && err.code;
           const msg = (err && err.message) || String(err);
           if (code === 'EBUSY' || code === 'EPERM' || /锁定|占用|resource busy/i.test(msg)) {
-            this.state.lastMessage = `文件「${name}」正在被占用（可能已在 Excel 中打开），关闭文件后下次自动处理`;
-          } else {
-            failCount++;
-            this.state.failedCount++;
-            this.state.lastMessage = `自动导入「${name}」异常：${msg}`;
-            errors.push(`${name}: ${msg}`);
+            this.state.lastMessage = `文件正在被占用（可能已在 Excel 中打开），关闭文件后下次自动处理`;
+            return { archived: 0, failed: 0 };
           }
+          errors.push(msg);
+          this.state.lastMessage = `自动导入异常：${msg}`;
+          return { archived: 0, failed: 1 };
         }
+      });
+      for (const r of results) {
+        okCount += r.archived || 0;
+        failCount += r.failed || 0;
       }
+
       // 清理已经移走的文件记录
       for (const k of Array.from(this.seenFiles.keys())) {
         if (!currentSet.has(k)) this.seenFiles.delete(k);
@@ -251,6 +375,82 @@ class FolderWatchService {
       this._emit();
     }
     return { ok: true, archived: okCount, failed: failCount, errors };
+  }
+
+  /** 同方案多文件合并：一次读表 + 一次写入 + 一次回读校验，再逐个归档 */
+  async _processBatch(scheme, items, skipExisting) {
+    const batchItems = items.map((it) => ({ filePath: it.full, templateData: it.templateData }));
+    let preview;
+    try {
+      preview = await this.fillService.previewImport({
+        schemeId: scheme.id,
+        filePath: items[0].full,
+        skipExisting,
+        templateData: items[0].templateData,
+        batchItems,
+      });
+    } catch (err) {
+      // 鉴权/权限类错误交由上层处理；其余解析类错误回退逐个处理，保证单个坏文件不拖累好文件
+      if (err && (err.kind === 'auth' || err.kind === 'permission')) throw err;
+      return { fallback: true };
+    }
+    if (preview.issues && preview.issues.length > 0) return { fallback: true };
+
+    if (!preview.canWrite) {
+      if (preview.cannotReason === 'all_skipped') {
+        for (const it of items) {
+          this._moveUnique(it.full, this._archiveDir('ok'), '');
+          this.state.archivedCount++;
+          this._pushRecent({ time: Date.now(), fileName: it.fileName, status: 'success', schemeName: scheme.name, summary: `在线已有值跳过（批量），已归档` });
+        }
+        this.store.addHistory({
+          type: 'write',
+          status: 'success',
+          schemeId: scheme.id,
+          schemeName: scheme.name,
+          summary: `[自动导入] 批量 ${items.length} 个文件：在线对应格均已有数据，跳过 ${preview.summary.skipExistingCount || 0} 格未覆盖，已归档`,
+          detail: '只填空白格模式保护生效',
+        });
+        return { archived: items.length, failed: 0, skippedOnly: true };
+      }
+      const reason = '模板里「数值」列全部为空，没有可写入的数据。请先填写数值再导入。';
+      for (const it of items) {
+        this._moveUnique(it.full, this._archiveDir('fail'), reason);
+        this.state.failedCount++;
+        this._pushRecent({ time: Date.now(), fileName: it.fileName, status: 'failed', schemeName: scheme.name, summary: '模板数值全空，已移入「需处理」' });
+      }
+      this.store.addHistory({
+        type: 'write',
+        status: 'failed',
+        schemeId: scheme.id,
+        schemeName: scheme.name,
+        summary: `[自动导入] 批量 ${items.length} 个文件数值全空未导入`,
+        detail: reason,
+      });
+      return { archived: 0, failed: items.length };
+    }
+
+    const result = await this.fillService.executeImport({ previewId: preview.previewId });
+    if (result.success) {
+      for (const it of items) {
+        this._moveUnique(it.full, this._archiveDir('ok'), '');
+        this.state.archivedCount++;
+        this._pushRecent({ time: Date.now(), fileName: it.fileName, status: 'success', schemeName: scheme.name, summary: `批量写入成功（共 ${result.written} 格，回读通过 ${result.verified} 格），已归档` });
+      }
+      return { archived: items.length, failed: 0, result };
+    }
+    const detail = [
+      `批量写入 ${result.written}/${result.total} 格，回读通过 ${result.verified} 格（部分失败或回读不一致）。`,
+      '注意：可能有部分数据已写入在线表！请先打开在线表核对后再处理，不要直接原样重复投放。',
+      ...(result.failed || []).slice(0, 8).map((f) => `失败 ${f.cellRef}（${f.label}）：${f.reason}`),
+      ...(result.mismatches || []).slice(0, 8).map((m) => `不一致 ${m.cellRef}（${m.label}）：期望 ${m.expected}，实际 ${m.actual}`),
+    ].join('\n');
+    for (const it of items) {
+      this._moveUnique(it.full, this._archiveDir('fail'), detail);
+      this.state.failedCount++;
+      this._pushRecent({ time: Date.now(), fileName: it.fileName, status: result.status || 'partial', schemeName: scheme.name, summary: `批量部分/失败写入（${result.written}/${result.total}），已移入「需处理」` });
+    }
+    return { archived: 0, failed: items.length, result };
   }
 
   _moveUnique(srcPath, destDir, reasonText) {
@@ -276,10 +476,12 @@ class FolderWatchService {
     return path.join(c.folder, kind === 'ok' ? ARCHIVE_OK_DIR : ARCHIVE_FAIL_DIR);
   }
 
-  async _processOne(full, skipExisting) {
+  async _processOne(full, skipExisting, preloaded = null) {
     const fileName = path.basename(full);
     const schemes = this.store.listSchemes();
-    const matched = await matchSchemeForTemplate(full, schemes);
+    // 单次读取工作簿同时得到「填写说明」元信息与填报数据，供方案匹配与预览复用
+    const templateData = preloaded || await readTemplateBundle(full);
+    const matched = await matchSchemeForTemplate(full, schemes, { templateData });
 
     if (!matched.scheme) {
       const reason = '无法识别该模板属于哪个填表方案。请使用填表侠生成且未改名/未修改「填写说明」页的模板；或确认对应方案仍存在于软件中。';
@@ -297,7 +499,7 @@ class FolderWatchService {
     }
 
     const scheme = matched.scheme;
-    const preview = await this.fillService.previewImport({ schemeId: scheme.id, filePath: full, skipExisting });
+    const preview = await this.fillService.previewImport({ schemeId: scheme.id, filePath: full, skipExisting, templateData });
 
     if (preview.issues && preview.issues.length > 0) {
       const lines = preview.issues.slice(0, 10).map((it, i) => `${i + 1}. ${it.message}`);

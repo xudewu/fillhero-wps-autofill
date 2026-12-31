@@ -40,12 +40,26 @@ class WpsClient {
     this.store = store;
     this.cliBridge = cliBridge || null;
     // 测试可直接注入 transport(tool, params) 模拟官方工具返回
-    this._transport = transport || (cliBridge ? (tool, params, opts) => cliBridge.callTool(tool, params, opts) : null);
-    if (!this._transport) {
+    const rawTransport = transport || (cliBridge ? (tool, params, opts) => cliBridge.callTool(tool, params, opts) : null);
+    if (!rawTransport) {
       throw new Error('WpsClient 需要 cliBridge 或 transport');
     }
+    this._callCount = 0;
+    // 统计实际发起的官方工具调用次数（用于可观测性与性能回归测试）
+    this._transport = async (tool, params, opts) => {
+      this._callCount++;
+      return rawTransport(tool, params, opts);
+    };
     this._currentLink = '';
     this._fileIdCache = new Map();
+  }
+
+  getCallCount() {
+    return this._callCount;
+  }
+
+  resetCallCount() {
+    this._callCount = 0;
   }
 
   setLink(linkUrl) {
@@ -200,20 +214,50 @@ class WpsClient {
     });
   }
 
-  /** 批量设置单元格样式/数字格式：官方 cell_operation_type_format + xf，必要时回退 update_range_data */
-  async batchFormat(fileId, worksheetId, formatOps, linkUrl) {
-    await this.ensureAccessToken();
-    if (linkUrl) this.setLink(linkUrl);
-    const realFileId = await this._ensureFileId(fileId);
-    const wsId = Number(worksheetId);
-    const list = Array.isArray(formatOps) ? formatOps : [];
-    if (!list.length) return { ok: true, formatted: 0 };
+  /** 统一发送 snake_case 批次操作；主接口不可用时回退驼峰接口（鉴权/权限/额度/限流类错误不换接口重试） */
+  async _batchSend(realFileId, wsId, snakeOps) {
+    try {
+      await this._transport('sheet.range_data_batch_update', {
+        file_id: realFileId,
+        worksheet_id: wsId,
+        range_data: snakeOps,
+      });
+      return { ok: true, sent: snakeOps.length };
+    } catch (err) {
+      if (err && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate')) throw err;
+      const camelOps = snakeOps.map((o) => {
+        const isFmt = o.op_type === 'cell_operation_type_format';
+        const base = {
+          opType: isFmt ? 'format' : 'formula',
+          rowFrom: o.row_from,
+          rowTo: o.row_to,
+          colFrom: o.col_from,
+          colTo: o.col_to,
+        };
+        if (isFmt) base.xf = camelizeXf(o.xf || {});
+        else base.formula = o.formula;
+        return base;
+      });
+      try {
+        await this._transport('sheet.update_range_data', {
+          file_id: realFileId,
+          worksheet_id: wsId,
+          rangeData: camelOps,
+        });
+        return { ok: true, sent: camelOps.length };
+      } catch (fallbackErr) {
+        throw fallbackErr || err;
+      }
+    }
+  }
 
-    const snakeOps = list.map((it) => {
-      const rowFrom = Number(it.row_from !== undefined ? it.row_from : it.rowFrom !== undefined ? it.rowFrom : it.row);
-      const rowTo = Number(it.row_to !== undefined ? it.row_to : it.rowTo !== undefined ? it.rowTo : rowFrom);
-      const colFrom = Number(it.col_from !== undefined ? it.col_from : it.colFrom !== undefined ? it.colFrom : it.col);
-      const colTo = Number(it.col_to !== undefined ? it.col_to : it.colTo !== undefined ? it.colTo : colFrom);
+  _normalizeOp(it, defaultType = 'formula') {
+    const isFmt = it && (it.op_type === 'cell_operation_type_format' || it.opType === 'format' || defaultType === 'format');
+    const rowFrom = Number(it.row_from !== undefined ? it.row_from : it.rowFrom !== undefined ? it.rowFrom : it.row);
+    const rowTo = Number(it.row_to !== undefined ? it.row_to : it.rowTo !== undefined ? it.rowTo : rowFrom);
+    const colFrom = Number(it.col_from !== undefined ? it.col_from : it.colFrom !== undefined ? it.colFrom : it.col);
+    const colTo = Number(it.col_to !== undefined ? it.col_to : it.colTo !== undefined ? it.colTo : colFrom);
+    if (isFmt) {
       return {
         op_type: 'cell_operation_type_format',
         row_from: rowFrom,
@@ -222,36 +266,28 @@ class WpsClient {
         col_to: colTo,
         xf: it.xf || {},
       };
-    });
-
-    try {
-      await this._transport('sheet.range_data_batch_update', {
-        file_id: realFileId,
-        worksheet_id: wsId,
-        range_data: snakeOps,
-      });
-      return { ok: true, formatted: snakeOps.length };
-    } catch (err) {
-      if (err && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate')) throw err;
-      const camelOps = snakeOps.map((o) => ({
-        opType: 'format',
-        rowFrom: o.row_from,
-        rowTo: o.row_to,
-        colFrom: o.col_from,
-        colTo: o.col_to,
-        xf: camelizeXf(o.xf),
-      }));
-      try {
-        await this._transport('sheet.update_range_data', {
-          file_id: realFileId,
-          worksheet_id: wsId,
-          rangeData: camelOps,
-        });
-        return { ok: true, formatted: camelOps.length };
-      } catch (fallbackErr) {
-        throw fallbackErr || err;
-      }
     }
+    return {
+      op_type: 'cell_operation_type_formula',
+      row_from: rowFrom,
+      row_to: rowTo,
+      col_from: colFrom,
+      col_to: colTo,
+      formula: it.formula !== undefined && it.formula !== null ? String(it.formula) : '',
+    };
+  }
+
+  /** 批量设置单元格样式/数字格式：官方 cell_operation_type_format + xf，必要时回退 update_range_data */
+  async batchFormat(fileId, worksheetId, formatOps, linkUrl) {
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const wsId = Number(worksheetId);
+    const list = Array.isArray(formatOps) ? formatOps : [];
+    if (!list.length) return { ok: true, formatted: 0 };
+    const snakeOps = list.map((it) => this._normalizeOp(it, 'format'));
+    await this._batchSend(realFileId, wsId, snakeOps);
+    return { ok: true, formatted: snakeOps.length };
   }
 
   async batchUpdate(fileId, worksheetId, rangeData, linkUrl) {
@@ -261,51 +297,22 @@ class WpsClient {
     const wsId = Number(worksheetId);
     const list = Array.isArray(rangeData) ? rangeData : [];
     if (!list.length) return { ok: true, written: 0 };
+    const snakeOps = list.map((it) => this._normalizeOp(it, 'formula'));
+    await this._batchSend(realFileId, wsId, snakeOps);
+    return { ok: true, written: snakeOps.length };
+  }
 
-    const snakeOps = list.map((it) => {
-      const rowFrom = Number(it.row_from !== undefined ? it.row_from : it.rowFrom !== undefined ? it.rowFrom : it.row);
-      const rowTo = Number(it.row_to !== undefined ? it.row_to : it.rowTo !== undefined ? it.rowTo : rowFrom);
-      const colFrom = Number(it.col_from !== undefined ? it.col_from : it.colFrom !== undefined ? it.colFrom : it.col);
-      const colTo = Number(it.col_to !== undefined ? it.col_to : it.colTo !== undefined ? it.colTo : colFrom);
-      return {
-        op_type: 'cell_operation_type_formula',
-        row_from: rowFrom,
-        row_to: rowTo,
-        col_from: colFrom,
-        col_to: colTo,
-        formula: it.formula !== undefined && it.formula !== null ? String(it.formula) : '',
-      };
-    });
-
-    try {
-      await this._transport('sheet.range_data_batch_update', {
-        file_id: realFileId,
-        worksheet_id: wsId,
-        range_data: snakeOps,
-      });
-      return { ok: true, written: snakeOps.length };
-    } catch (err) {
-      // 鉴权/权限/额度/限流类错误绝不换接口盲目重试
-      if (err && (err.kind === 'auth' || err.kind === 'permission' || err.kind === 'quota' || err.kind === 'rate')) throw err;
-      const camelOps = snakeOps.map((o) => ({
-        opType: 'formula',
-        rowFrom: o.row_from,
-        rowTo: o.row_to,
-        colFrom: o.col_from,
-        colTo: o.col_to,
-        formula: o.formula,
-      }));
-      try {
-        await this._transport('sheet.update_range_data', {
-          file_id: realFileId,
-          worksheet_id: wsId,
-          rangeData: camelOps,
-        });
-        return { ok: true, written: camelOps.length };
-      } catch (fallbackErr) {
-        throw fallbackErr || err;
-      }
-    }
+  /** 单次请求同时提交数据（公式）与样式（format）操作，减少往返与等待 */
+  async batchCombined(fileId, worksheetId, ops, linkUrl) {
+    await this.ensureAccessToken();
+    if (linkUrl) this.setLink(linkUrl);
+    const realFileId = await this._ensureFileId(fileId);
+    const wsId = Number(worksheetId);
+    const list = Array.isArray(ops) ? ops : [];
+    if (!list.length) return { ok: true, written: 0 };
+    const snakeOps = list.map((it) => this._normalizeOp(it, 'formula'));
+    await this._batchSend(realFileId, wsId, snakeOps);
+    return { ok: true, written: snakeOps.length };
   }
 }
 

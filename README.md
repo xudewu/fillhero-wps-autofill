@@ -173,7 +173,19 @@ npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
 node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布
 ```
 
-目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、模板与回填服务 `templateService.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、强制样式引擎 `styleSpec.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本）、`.github/workflows`（CI 与 Release 流水线）。
+目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、写入网关 `sheetGateway.js`、模板与回填服务 `templateService.js`、文件夹监听 `folderWatcher.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面：`ui-kit.js` 图标与基础工具、`update-panel.js` 软件更新面板、`app.js` 业务视图）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、强制样式引擎 `styleSpec.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本、`bench-import.js` 导入基准）、`.github/workflows`（CI 与 Release 流水线）。
+
+### 导入链路的性能与可靠性设计
+
+官方工具接口每次调用约 400ms 往返，导入链路的优化原则是「**减少往返次数，而不是让等待更快**」：
+
+- **单次快照读**：预览阶段用一次矩形读拿到表头、日期列、当前值与指标标签，当前值/标签核对全部命中快照；600 格文件预览仅 2 次接口调用（优化前 5 次以上）。
+- **合并写入**：表头 + 数据 + 样式总操作数不超过一批时合并为单次 `batchCombined` 请求（600 格执行仅 2 次调用：1 次写入 + 1 次回读）；大批量按 2000 操作分批，单批被服务端拒绝时二分重试定位失败格（公式写入幂等，可安全重发）。
+- **错误分级**：样式失败只记录、不阻断数据写入（合并请求被拒时自动退回仅写数据）；鉴权 / 权限 / 额度 / 限流错误立即中止，不再盲目重试或换接口。
+- **自适应回读**：写后校验用自适应轮询（150ms 起，逐步放大，最长 5s）替代固定等待，绝大多数情况首次回读即通过。
+- **写前复核**：`只填空白格 / 仅写变化` 模式下，若预览放置超过 20 秒才点执行，会先复核一次目标格，已被他人填写的按规则跳过，避免覆盖并发编辑；预览后立即执行则不复核，零额外调用。
+- **文件夹自动导入**：`fs.watch` + 防抖 + 60 秒兜底扫描；同一方案的多个新文件合并为一次预览 + 一次写入，不同方案之间并发处理。
+- **性能护栏**：`tests/perf-guard.test.js` 锁定各场景的接口调用次数上限与「无固定等待」，`node scripts/bench-import.js` 可随时输出各规模文件的调用次数与耗时；一旦未来改动引入逐格/逐行请求会直接测试失败。
 
 ### 预置方案与隐私
 

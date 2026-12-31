@@ -551,8 +551,9 @@ test('v1.7.0：强制样式与数字格式在预览和执行中生效', async ()
   assert.equal(res.success, true);
   assert.equal(res.styleAppliedCount, 2);
   assert.equal(res.styleFailedCount, 0);
-  assert.equal(mock.formatOps.length, 2); // 两行各一个连续列区间
-  assert.deepEqual(mock.formatOps.map((o) => o.row_from), [1, 2]);
+  assert.equal(mock.formatOps.length, 1); // 相邻两行列区间相同，已合并为一个矩形区域
+  assert.equal(mock.formatOps[0].row_from, 1);
+  assert.equal(mock.formatOps[0].row_to, 2);
   for (const op of mock.formatOps) {
     assert.equal(op.op_type, 'cell_operation_type_format');
     assert.equal(op.col_from, 3);

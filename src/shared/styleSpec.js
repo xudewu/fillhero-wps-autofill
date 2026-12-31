@@ -236,7 +236,22 @@ function buildFormatOps(cells, spec, { forceReplace, snake = true } = {}) {
     }
     flush(prev);
   }
-  return { ops, cellCount: targets.length };
+  // 垂直合并：相邻行且列区间完全相同的 op 合并为一个矩形区域
+  const merged = [];
+  for (const op of ops) {
+    const last = merged[merged.length - 1];
+    if (snake) {
+      if (last && last.col_from === op.col_from && last.col_to === op.col_to && last.row_to + 1 === op.row_from) {
+        last.row_to = op.row_to;
+        continue;
+      }
+    } else if (last && last.colFrom === op.colFrom && last.colTo === op.colTo && last.rowTo + 1 === op.rowFrom) {
+      last.rowTo = op.row_to;
+      continue;
+    }
+    merged.push(op);
+  }
+  return { ops: merged, cellCount: targets.length };
 }
 
 module.exports = {
