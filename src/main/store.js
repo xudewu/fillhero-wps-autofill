@@ -223,6 +223,7 @@ class Store {
   sanitizeScheme(input) {
     const headerRow = Math.max(1, parseInt(input.headerRow, 10) || 1);
     const labelCol = Math.max(1, parseInt(input.labelCol, 10) || 1);
+    const headerEndRow = Math.max(headerRow, Math.min(headerRow + 2, parseInt(input.headerEndRow, 10) || headerRow));
     const rows = Array.isArray(input.rows)
       ? input.rows
           .map((r) => ({
@@ -265,6 +266,7 @@ class Store {
       driveId: String(input.driveId || '').trim(),
       worksheetName: String(input.worksheetName || '').trim(),
       headerRow,
+      headerEndRow,
       labelCol,
       matchMode: input.matchMode === 'row' ? 'row' : 'label',
       writeMode: ['overwrite', 'skipExisting', 'onlyChanged'].includes(input.writeMode) ? input.writeMode : 'overwrite',

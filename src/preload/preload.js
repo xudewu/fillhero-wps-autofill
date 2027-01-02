@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   analyzeScheme: (payload) => call('scheme:analyze', payload),
+  inspectScheme: (payload) => call('scheme:inspect', payload),
   saveScheme: (scheme) => call('scheme:save', scheme),
   deleteScheme: (id) => call('scheme:delete', { id }),
   duplicateScheme: (id) => call('scheme:duplicate', { id }),

@@ -7,6 +7,7 @@ const { Store, createCipher } = require('./store');
 const { WpsClient, makeError } = require('./wps');
 const { KdocsCliBridge, pickEmbeddedLoginUrl } = require('./kdocsCli');
 const { FillService, analyzeScheme, buildTemplateFileName, safeFileName } = require('./templateService');
+const { SheetInspector } = require('./sheetInspector');
 const { UpdateManager } = require('./updater');
 const FD = require('./fastDownload');
 const PU = require('./patchUpdate');
@@ -23,6 +24,7 @@ let authWindow = null;
 let authState = { loggedIn: false, loggingIn: false, authUrl: '', loginUrl: '', lastError: '' };
 let wps = null;
 let fillService = null;
+let sheetInspector = null;
 let updater = null;
 let folderWatcher = null;
 
@@ -294,6 +296,7 @@ function registerIpc() {
   });
 
   handle('scheme:analyze', async (payload) => analyzeScheme(wps, payload));
+  handle('scheme:inspect', async (payload) => sheetInspector.inspect(wps, payload || {}));
 
   handle('scheme:save', async (payload) => {
     if (!payload || !payload.name || !String(payload.name).trim()) {
@@ -622,6 +625,7 @@ function bootstrap() {
     cliBridge: kdocsBridge,
   });
   fillService = new FillService({ wps, store });
+  sheetInspector = new SheetInspector();
   folderWatcher = new FolderWatchService({
     store,
     fillService,

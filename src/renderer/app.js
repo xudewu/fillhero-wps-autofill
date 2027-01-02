@@ -150,6 +150,7 @@ function triOptions(current, onLabel, offLabel) {
 
 function selectDraft(scheme) {
   const d = clone(scheme);
+  d.headerEndRow = Math.max(Number(d.headerRow) || 1, Number(d.headerEndRow) || Number(d.headerRow) || 1);
   d.styleSpec = styleSpecOf(d);
   d._snapshotLink = String(scheme.linkUrl || '').trim();
   d._snapshotFileId = String(scheme.fileId || '').trim();
@@ -485,7 +486,90 @@ function renderSchemes() {
       ? `<div class="banner warn">${icon('alert')}<div>没有识别到日期列。请确认「表头所在行」是否正确，表头格式支持 12月22日、2026-12-22、12/22 等；修改后可点击「刷新工作表结构」。</div></div>`
       : `<div class="banner info">${icon('info')}<div>解析在线表格后，这里会列出识别到的日期列，例如「B 12月22日」。模板里的日期就是靠这些表头匹配列的。</div></div>`;
 
-  const sheetOptions = (d.sheets && d.sheets.length ? d.sheets : d.worksheetName ? [{ name: d.worksheetName }] : []).map((s) => `<option value="${esc(s.name)}" ${s.name === d.worksheetName ? 'selected' : ''}>${esc(s.name)}${s.hidden ? '（隐藏）' : ''}</option>`).join('');
+  const sheetOptions = (d.sheets && d.sheets.length ? d.sheets : d.worksheetName ? [{ name: d.worksheetName }] : []).map((s) => `<option value="${esc(s.name)}" ${s.name === d.worksheetName ? 'selected' : ''}>${esc(s.name)}${s.hidden ? '（隐藏）' : ''}${s.maxRow ? ` · ${s.maxRow}×${s.maxCol}` : ''}${s.empty ? '（空表）' : ''}</option>`).join('');
+
+  /* 解析结果面板：表格状态 + 可点选的表头行 / 指标列 / 日期列 */
+  const insp = d._inspect || null;
+  const inspState = insp && insp.tableState ? insp.tableState : null;
+  const dateColSet = new Set((d.dateColumns || []).map((dc) => Number(dc.col)));
+  const headerCells = insp && Array.isArray(insp.headerCells) ? insp.headerCells : [];
+  const dateCellCount = headerCells.filter((c) => c.kind === 'date').length;
+  const headerCandidates = insp && Array.isArray(insp.headerCandidates) ? insp.headerCandidates : [];
+  const labelCandidates = insp && Array.isArray(insp.labelCandidates) ? insp.labelCandidates : [];
+  const spanCount = Math.max(1, (Number(d.headerEndRow) || Number(d.headerRow) || 1) - (Number(d.headerRow) || 1) + 1);
+  const selectedDates = dates.slice().sort((a, b) => ((a.parsed && a.parsed.month) || 0) * 100 + ((a.parsed && a.parsed.day) || 0) - (((b.parsed && b.parsed.month) || 0) * 100 + ((b.parsed && b.parsed.day) || 0)));
+  const dateRangeText = selectedDates.length
+    ? (selectedDates.length === 1 ? selectedDates[0].header : `${selectedDates[0].header} ~ ${selectedDates[selectedDates.length - 1].header}`)
+    : '';
+  const statePillClass = inspState ? (inspState.state === 'empty' ? 'amber' : inspState.state === 'header_only' ? 'blue' : 'teal') : 'blue';
+  const stateHtml = inspState
+    ? `<div class="parse-state">
+        <div class="parse-state-item"><span class="muted">表格状态</span><b><span class="pill ${statePillClass}">${esc(inspState.stateLabel)}</span></b></div>
+        <div class="parse-state-item"><span class="muted">工作表</span><b>${esc(d.worksheetName || '—')} · ${inspState.lastRow + 1} 行 × ${inspState.lastCol + 1} 列</b></div>
+        <div class="parse-state-item"><span class="muted">表头行</span><b>第 ${esc(d.headerRow)} 行${spanCount > 1 ? `（占 ${spanCount} 行）` : ''}</b></div>
+        <div class="parse-state-item"><span class="muted">指标列</span><b>${colLetter(d.labelCol)} 列</b></div>
+        <div class="parse-state-item"><span class="muted">日期列</span><b>${dates.length} 列${dateRangeText ? `（${esc(dateRangeText)}）` : ''}</b></div>
+        <div class="parse-state-item"><span class="muted">指标行</span><b>${rows.length} 行</b></div>
+        <div class="parse-state-item"><span class="muted">已填数据</span><b>${inspState.filledCells} / ${inspState.totalCells} 格${inspState.totalCells ? ` · ${Math.round(inspState.fillRatio * 100)}%` : ''}</b></div>
+        <div class="parse-state-item"><span class="muted">合并单元格</span><b>${inspState.mergedCount} 处</b></div>
+        ${inspState.formulaCount ? `<div class="parse-state-item"><span class="muted">公式格</span><b>${inspState.formulaCount} 格</b></div>` : ''}
+        ${insp.cached ? '<span class="parse-cache-tag">本次重算命中快照，未重新联网</span>' : ''}
+      </div>`
+    : '';
+
+  const headerPickHtml = headerCandidates.length
+    ? `<div class="pick-row">${headerCandidates.map((c) => `<button class="pick-chip ${c.row === Number(d.headerRow) ? 'on' : ''}" data-action="pick-header-row" data-row="${c.row}" title="${esc((c.sample || []).join(' / '))}">第 ${c.row} 行 · ${c.dateCount ? `${c.dateCount} 个日期` : `${c.nonEmpty} 个表头格`}${c.dateCount && c.dateFrom ? ` · ${esc(c.dateFrom)}~${esc(c.dateTo)}` : ''}${c.recommended ? ' · 推荐' : ''}</button>`).join('')}</div>`
+    : '';
+
+  const headerCellsHtml = headerCells.length
+    ? `<div class="date-chips header-pick-chips">${headerCells.map((c) => {
+        if (c.kind === 'date') {
+          const on = dateColSet.has(Number(c.col));
+          return `<button class="pick-chip date ${on ? 'on' : 'off'}" data-action="toggle-date-col" data-col="${c.col}" title="${esc(c.combined || c.text)} · ${on ? '已选，点击排除该日期列' : '已排除，点击恢复'}"><b>${c.letter}</b>${esc(c.text)}${c.subTexts && c.subTexts.length ? `<span class="pick-sub">${esc(c.subTexts[0])}</span>` : ''}</button>`;
+        }
+        return `<span class="pick-chip static" title="${esc(c.combined || c.text)}"><b>${c.letter}</b>${esc(c.text)}<span class="pick-sub">非日期</span></span>`;
+      }).join('')}</div>`
+    : `<div class="muted" style="font-size:12px">解析在线表格后，这里会列出表头行的每个单元格，日期列可以点选排除或恢复。</div>`;
+
+  const labelPickHtml = labelCandidates.length
+    ? `<div class="pick-row">${labelCandidates.map((c) => `<button class="pick-chip ${c.col === Number(d.labelCol) ? 'on' : ''}" data-action="pick-label-col" data-col="${c.col}" title="${esc((c.samples || []).join(' / '))}">${c.letter} 列 · ${c.textCount} 个指标${c.samples && c.samples.length ? ` · ${esc(c.samples.slice(0, 2).join('、'))}` : ''}${c.recommended ? ' · 推荐' : ''}</button>`).join('')}</div>`
+    : '';
+
+  const inspHtml = insp
+    ? `${stateHtml}
+       <div class="mt-14">
+         <div class="field">
+           <label>表头所在行 <span class="optional">点选识别出的候选行，或手动填写行号；下方日期列按表头行识别</span></label>
+           ${headerPickHtml}
+           <div class="pick-row" style="margin-top:8px">
+             <span class="muted" style="font-size:12px">自定义行号</span>
+             <input type="number" min="1" max="200" class="input sm" style="width:84px" data-bind="schemeDraft.headerRow" data-number="1" data-change="scheme-structure" value="${esc(d.headerRow)}">
+             <span class="muted" style="font-size:12px;margin-left:6px">表头占用行数</span>
+             <select class="select sm" style="width:132px" data-change="scheme-header-span">
+               ${[1, 2, 3].map((n) => `<option value="${n}" ${spanCount === n ? 'selected' : ''}>${n} 行${n === 1 ? '（单行表头）' : '（含子表头）'}</option>`).join('')}
+             </select>
+             <button class="btn btn-ghost btn-sm" style="margin-left:auto" data-action="auto-detect" ${state.schemeAnalyzing ? 'disabled' : ''}>${icon('spark')}重新自动识别</button>
+             <button class="btn btn-ghost btn-sm" data-action="refresh-sheet" ${state.schemeAnalyzing || (!d.linkUrl && !d.fileId) ? 'disabled' : ''}>${state.schemeAnalyzing ? `<span class="spinner"></span>读取中…` : `${icon('refresh')}刷新在线结构`}</button>
+           </div>
+           <div class="help">多行表头（例如上一行是分组、下一行是星期/子标题）可以把「表头占用行数」设为 2~3 行，指标行从表头之后开始识别。</div>
+         </div>
+         <div class="field" style="margin-top:12px">
+           <label>表头内容 <span class="optional">${dateCellCount ? `识别到 ${dateCellCount} 个日期列，已选 ${dates.length} 列；点一下日期列可排除或恢复` : '当前表头行没有识别到日期列'}</span></label>
+           ${headerCellsHtml}
+           <div class="help">日期列用于把模板里的日期对应到在线表格的列。被排除的日期列不会写入，也不会被自动补列；「合计」「截止昨日实际」等非日期表头会自动忽略。</div>
+         </div>
+         <div class="field" style="margin-top:12px">
+           <label>指标名称所在列 <span class="optional">点选识别出的候选列，或手动填写列号（A=1、B=2、C=3…）</span></label>
+           ${labelPickHtml}
+           <div class="pick-row" style="margin-top:8px">
+             <span class="muted" style="font-size:12px">自定义列号</span>
+             <input type="number" min="1" max="100" class="input sm" style="width:84px" data-bind="schemeDraft.labelCol" data-number="1" data-change="scheme-structure" value="${esc(d.labelCol)}">
+           </div>
+           <div class="help">合并单元格的指标名会自动向下填充到对应行；改变表头行或指标列后会基于已读取的快照立即重算，不再重复联网。</div>
+         </div>
+       </div>
+       ${dates.length ? `<div class="mt-14"><div class="field"><label>已选日期列 <span class="optional">共 ${dates.length} 列</span></label>${datesHtml}</div></div>` : datesHtml}`
+    : `${datesHtml}`;
 
   return `
   <div class="page">
@@ -538,28 +622,8 @@ function renderSchemes() {
         </div>
 
         <div class="editor-section">
-          <div class="editor-section-title"><span class="step-mini">2</span>表头与日期列<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">表头行和指标列改变后会自动重新读取</span></div>
-          <div class="form-grid three">
-            <div class="field">
-              <label>表头所在行</label>
-              <input type="number" min="1" max="100" class="input" data-bind="schemeDraft.headerRow" data-number="1" data-change="scheme-structure" value="${esc(d.headerRow)}">
-              <div class="help">日期表头所在的 Excel 行号，例如第 1 行。</div>
-            </div>
-            <div class="field">
-              <label>指标名称所在列</label>
-              <input type="number" min="1" max="100" class="input" data-bind="schemeDraft.labelCol" data-number="1" data-change="scheme-structure" value="${esc(d.labelCol)}">
-              <div class="help">行标题所在列号：A=1、B=2、C=3…</div>
-            </div>
-            <div class="field">
-              <label>同步在线结构</label>
-              <button class="btn btn-ghost" data-action="refresh-sheet" ${state.schemeAnalyzing || (!d.linkUrl && !d.fileId) ? 'disabled' : ''}>${state.schemeAnalyzing ? `<span class="spinner"></span>读取中…` : `${icon('refresh')}刷新工作表结构`}</button>
-              <div class="help">重新读取表头与数据行，保留已勾选行和类型。</div>
-            </div>
-          </div>
-          <div class="mt-14">
-            <div class="field"><label>识别到的日期列 <span class="optional">${dates.length ? `共 ${dates.length} 列` : ''}</span></label></div>
-            ${datesHtml}
-          </div>
+          <div class="editor-section-title"><span class="step-mini">2</span>解析结果与表头选择<span class="hint" style="font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px">先看表格状态，再点选表头行 / 指标列 / 日期列，方案会按你的选择生成</span></div>
+          ${inspHtml}
         </div>
 
         <div class="editor-section">
@@ -955,6 +1019,7 @@ function renderPreview() {
         if (dm.status === 'ok') {
           return `<span class="map-item ok">${esc(dm.date)}<span class="arrow">→</span>${dm.cols.map((c) => `<b>${esc(c.letter)} 列 · ${esc(c.header)}</b>`).join(' ')}${dm.autoCreated ? '<b class="pill violet">自动补列</b>' : ''}</span>`;
         }
+        if (dm.status === 'excluded') return `<span class="map-item excluded">${esc(dm.date)}<span class="arrow">→</span><b>已按表头选择排除，不写入</b></span>`;
         if (dm.status === 'missing') return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>未找到对应列</b></span>`;
         return `<span class="map-item missing">${esc(dm.date)}<span class="arrow">→</span><b>匹配到多列：${dm.cols.map((c) => c.letter).join('、')}</b></span>`;
       }).join('')
@@ -1009,6 +1074,7 @@ function renderPreview() {
       ${s.formulaCount ? `<div class="pstat violet">写入公式 <b>${s.formulaCount}</b> 格</div>` : ''}
       ${s.derivedCount ? `<div class="pstat violet">公式自动算 <b>${s.derivedCount}</b> 格</div>` : ''}
       ${s.autoAddedColumnCount ? `<div class="pstat violet">自动补列 <b>${s.autoAddedColumnCount}</b> 列</div>` : ''}
+      ${s.excludedDateCount ? `<div class="pstat">按表头选择排除 <b>${s.excludedDateCount}</b> 个日期列</div>` : ''}
       ${s.styleCount ? `<div class="pstat violet">强制样式 <b>${s.styleCount}</b> 格</div>` : ''}
       <div class="pstat">空白跳过 <b>${s.blankCount}</b> 行</div>
       ${s.errorCount ? `<div class="pstat red">需修正 <b>${s.errorCount}</b> 项</div>` : ''}
@@ -1505,25 +1571,45 @@ function mergeAnalyzedRows(existingRows, detectedRows) {
   return out;
 }
 
-function applyAnalysisToDraft(res, preserveRows = true) {
+function applyInspectToDraft(res, { preserveRows = true } = {}) {
   const d = state.schemeDraft;
   if (!d) return;
+  const st = res.structure || {};
+  const prev = d._inspect;
+  const prevSel = new Set((d.dateColumns || []).map((dc) => Number(dc.col)));
+  const sameHeader = prev && prev.headerRow === st.headerRow && prev.headerEndRow === st.headerEndRow;
   d.fileId = res.fileId || '';
   d.driveId = res.driveId || '';
   d.worksheetName = res.worksheetName || d.worksheetName || '';
   d.sheets = res.sheets || [];
-  d.dateColumns = res.dateColumns || [];
-  d.headerSample = res.headerSample || [];
+  d.headerRow = st.headerRow || 1;
+  d.headerEndRow = st.headerEndRow || d.headerRow;
+  d.labelCol = st.labelCol || 1;
+  const detectedDates = st.dateColumns || [];
+  d.dateColumns = sameHeader && prevSel.size ? detectedDates.filter((dc) => prevSel.has(Number(dc.col))) : detectedDates;
+  if (!d.dateColumns.length && detectedDates.length) d.dateColumns = detectedDates;
+  d.headerSample = st.headerSample || [];
   d.lastRow = res.lastRow || 0;
   d.lastCol = res.lastCol || 0;
   d.loadedAt = res.loadedAt || Date.now();
-  d._warnings = res.warnings || [];
-  const detected = (res.rows || []).map((r) => ({ row: r.row, label: r.label, type: 'number', enabled: true }));
+  d._warnings = st.warnings || [];
+  d._inspect = {
+    headerRow: st.headerRow,
+    headerEndRow: st.headerEndRow,
+    labelCol: st.labelCol,
+    dateColumns: detectedDates,
+    headerCells: st.headerCells || [],
+    headerCandidates: st.headerCandidates || [],
+    labelCandidates: st.labelCandidates || [],
+    tableState: st.tableState || null,
+    cached: !!res.cached,
+  };
+  const detected = (st.rows || []).map((r) => ({ row: r.row, label: r.label, type: 'number', enabled: true }));
   d.rows = preserveRows ? mergeAnalyzedRows(d.rows || [], detected) : detected;
   syncDraftSnapshotFields(d);
 }
 
-async function runAnalyze() {
+async function runAnalyze(opts = {}) {
   const d = state.schemeDraft;
   if (!d || state.schemeAnalyzing) return;
   const linkUrl = String(d.linkUrl || '').trim();
@@ -1533,21 +1619,24 @@ async function runAnalyze() {
     renderView();
     return;
   }
+  const { refresh = false, auto = false, autoSpan = false } = opts;
   state.schemeAnalyzing = true;
   state.schemeAnalyzeError = '';
   renderView();
   try {
-    const res = await window.api.analyzeScheme({
-      linkUrl,
-      fileId,
-      driveId: d.driveId || '',
-      worksheetName: d.worksheetName || '',
-      headerRow: Math.max(1, parseInt(d.headerRow, 10) || 1),
-      labelCol: Math.max(1, parseInt(d.labelCol, 10) || 1),
-    });
-    applyAnalysisToDraft(res, true);
+    const payload = { linkUrl, fileId, driveId: d.driveId || '', worksheetName: d.worksheetName || '', refresh };
+    if (!auto) {
+      payload.headerRow = Math.max(1, parseInt(d.headerRow, 10) || 1);
+      if (!autoSpan) {
+        payload.headerEndRow = Math.max(payload.headerRow, Math.min(payload.headerRow + 2, parseInt(d.headerEndRow, 10) || payload.headerRow));
+      }
+      payload.labelCol = Math.max(1, parseInt(d.labelCol, 10) || 1);
+    }
+    const res = await window.api.inspectScheme(payload);
+    applyInspectToDraft(res, { preserveRows: true });
     state.schemeDirty = true;
-    toast(`已读取「${res.worksheetName}」：识别到 ${res.dateColumns.length} 个日期列、${res.rows.length} 个指标行`, 'success');
+    const st = res.structure || {};
+    toast(`已解析「${res.worksheetName}」：${(st.dateColumns || []).length} 个日期列、${(st.rows || []).length} 个指标行${st.tableState && st.tableState.stateLabel ? ` · ${st.tableState.stateLabel}` : ''}`, 'success');
   } catch (err) {
     state.schemeAnalyzeError = err.message || String(err);
   } finally {
@@ -1584,6 +1673,9 @@ async function saveSchemeFlow() {
     delete payload._snapshotFileId;
     delete payload._warnings;
     delete payload._isNew;
+    delete payload._inspect;
+    payload.headerRow = Math.max(1, parseInt(payload.headerRow, 10) || 1);
+    payload.headerEndRow = Math.max(payload.headerRow, Math.min(payload.headerRow + 2, parseInt(payload.headerEndRow, 10) || payload.headerRow));
     payload.rows = (payload.rows || []).map((r) => ({
       row: Math.max(1, parseInt(r.row, 10) || 0),
       label: String(r.label || '').trim(),
@@ -1872,9 +1964,24 @@ document.addEventListener('change', async (e) => {
     const d = state.schemeDraft;
     if (!d) return;
     d.worksheetName = el.value;
+    d._inspect = null;
+    d.headerRow = 1;
+    d.headerEndRow = 1;
+    d.labelCol = 1;
+    d.dateColumns = [];
     markSchemeDirty();
-    if (d.loadedAt) await runAnalyze();
+    if (d.loadedAt || String(d.linkUrl || '').trim() || String(d.fileId || '').trim()) await runAnalyze({ refresh: true, auto: true });
     else renderView();
+    return;
+  }
+
+  if (change === 'scheme-header-span') {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const n = Math.max(1, Math.min(3, parseInt(el.value, 10) || 1));
+    d.headerEndRow = Math.max(1, Number(d.headerRow) || 1) + n - 1;
+    markSchemeDirty();
+    await runAnalyze();
     return;
   }
 
@@ -2069,6 +2176,7 @@ const ACTIONS = {
       driveId: '',
       worksheetName: '',
       headerRow: 1,
+      headerEndRow: 1,
       labelCol: 1,
       dateColumns: [],
       rows: [],
@@ -2109,11 +2217,57 @@ const ACTIONS = {
   async 'analyze-link'() {
     const d = state.schemeDraft;
     if (!d) return;
-    await runAnalyze();
+    await runAnalyze({ refresh: true, auto: true });
+  },
+
+  async 'auto-detect'() {
+    await runAnalyze({ auto: true });
   },
 
   async 'refresh-sheet'() {
+    const d = state.schemeDraft;
+    if (!d) return;
+    await runAnalyze({ refresh: true, auto: !d.loadedAt });
+  },
+
+  async 'pick-header-row'(el) {
+    const d = state.schemeDraft;
+    if (!d || state.schemeAnalyzing) return;
+    const row = Math.max(1, parseInt(el.dataset.row, 10) || 1);
+    d.headerRow = row;
+    d.headerEndRow = row;
+    d.dateColumns = [];
+    markSchemeDirty();
+    await runAnalyze({ autoSpan: true });
+  },
+
+  async 'pick-label-col'(el) {
+    const d = state.schemeDraft;
+    if (!d || state.schemeAnalyzing) return;
+    d.labelCol = Math.max(1, parseInt(el.dataset.col, 10) || 1);
+    markSchemeDirty();
     await runAnalyze();
+  },
+
+  async 'toggle-date-col'(el) {
+    const d = state.schemeDraft;
+    if (!d) return;
+    const col = Number(el.dataset.col);
+    const all = (d._inspect && d._inspect.dateColumns) || [];
+    const found = all.find((dc) => Number(dc.col) === col);
+    if (!found) return;
+    const has = (d.dateColumns || []).some((dc) => Number(dc.col) === col);
+    if (has) {
+      if ((d.dateColumns || []).length <= 1) {
+        toast('至少保留一个日期列。', 'info');
+        return;
+      }
+      d.dateColumns = d.dateColumns.filter((dc) => Number(dc.col) !== col);
+    } else {
+      d.dateColumns = [...(d.dateColumns || []), found].sort((a, b) => Number(a.col) - Number(b.col));
+    }
+    markSchemeDirty();
+    renderView();
   },
 
   async 'add-row'() {

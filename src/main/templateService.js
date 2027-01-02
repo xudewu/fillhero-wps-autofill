@@ -68,6 +68,21 @@ function gridText(grid, row, col) {
   return text === undefined || text === null ? '' : String(text).trim();
 }
 
+/** 读取单元格文本；若为空且被合并区域覆盖，返回合并区左上角文本（纵向合并的指标名会自动向下填充） */
+function gridTextFilled(grid, row, col) {
+  const direct = gridText(grid, row, col);
+  if (direct) return direct;
+  for (const c of grid.values()) {
+    if (!c) continue;
+    const rTo = c.rowTo !== undefined ? c.rowTo : c.row;
+    const cTo = c.colTo !== undefined ? c.colTo : c.col;
+    if ((rTo > c.row || cTo > c.col) && row >= c.row && row <= rTo && col >= c.col && col <= cTo) {
+      return gridText(grid, c.row, c.col);
+    }
+  }
+  return '';
+}
+
 function safeFileName(name) {
   return String(name || '填表方案')
     .replace(/[\\/:*?"<>|\r\n\t]/g, '_')
@@ -725,10 +740,13 @@ class FillService {
     const sheet = sheets.find((s) => s.name === scheme.worksheetName) || sheets.find((s) => !s.hidden) || sheets[0];
     const { lastCol, lastRow } = sheetBounds(sheet);
     const headerRow = Math.max(1, parseInt(scheme.headerRow, 10) || 1);
+    const headerEndRow = Math.max(headerRow, Math.min(headerRow + 2, parseInt(scheme.headerEndRow, 10) || headerRow));
     const labelCol = Math.max(1, parseInt(scheme.labelCol, 10) || 1);
     const hRow = headerRow - 1;
     const lCol = labelCol - 1;
+    const allDateColumns = [];
     let dateColumns = [];
+    let excludedDateColumns = [];
     let headerSample = [];
     let grid = new Map();
     let snapshotOk = false;
@@ -758,7 +776,7 @@ class FillService {
         if (headerSample.length < 12) headerSample.push(text);
         const parsed = parseDateHeader(text);
         if (parsed) {
-          dateColumns.push({
+          allDateColumns.push({
             col: c + 1,
             header: text,
             parsed: { year: parsed.year, month: parsed.month, day: parsed.day, key: parsed.key },
@@ -766,7 +784,22 @@ class FillService {
         }
       }
     }
-    return { fileId, sheets, sheet, lastCol, lastRow, headerRow, labelCol, dateColumns, headerSample, grid, snapshotOk, snapshotRowTo, snapshotColTo };
+    // 方案里保存了「用户点选的日期列」时，只写入被选中的日期列；其余日期列记录为排除，预览时按「不处理」跳过
+    dateColumns = allDateColumns;
+    const savedCols = Array.isArray(scheme.dateColumns) ? scheme.dateColumns.filter((d) => d && Number(d.col) >= 1) : [];
+    if (savedCols.length && allDateColumns.length) {
+      const savedMap = new Map(savedCols.map((d) => [Number(d.col), String(d.header || '').trim()]));
+      const filtered = allDateColumns.filter((dc) => savedMap.has(dc.col) && (!savedMap.get(dc.col) || savedMap.get(dc.col) === dc.header));
+      if (filtered.length && filtered.length < allDateColumns.length) {
+        dateColumns = filtered;
+        const kept = new Set(filtered.map((d) => d.col));
+        excludedDateColumns = allDateColumns.filter((d) => !kept.has(d.col));
+      }
+    }
+    return {
+      fileId, sheets, sheet, lastCol, lastRow, headerRow, headerEndRow, labelCol,
+      dateColumns, allDateColumns, excludedDateColumns, headerSample, grid, snapshotOk, snapshotRowTo, snapshotColTo,
+    };
   }
 
   async _readCellMap(fileId, sheetId, cells, online = null) {
@@ -806,8 +839,9 @@ class FillService {
       const seen = new Set();
       const out = [];
       const maxRow = Math.min(online.snapshotRowTo, 300);
-      for (let r = 0; r <= maxRow; r++) {
-        const text = gridText(online.grid, r, lCol - 1);
+      const hEnd = Math.max(1, parseInt(scheme.headerEndRow, 10) || parseInt(scheme.headerRow, 10) || 1);
+      for (let r = hEnd; r <= maxRow; r++) {
+        const text = gridTextFilled(online.grid, r, lCol - 1);
         if (!text) continue;
         const row = r + 1;
         const k = `${row}:${text}`;
@@ -819,8 +853,9 @@ class FillService {
       return (scheme.rows || []).map((r) => ({ row: r.row, label: r.label }));
     }
     try {
+      const hEnd0 = Math.max(1, parseInt(scheme.headerEndRow, 10) || parseInt(scheme.headerRow, 10) || 1);
       const list = await this.wps.getRange(online.fileId, online.sheet.sheetId, {
-        rowFrom: 0,
+        rowFrom: hEnd0,
         rowTo: Math.min(online.lastRow, 300),
         colFrom: lCol - 1,
         colTo: lCol - 1,
@@ -828,6 +863,7 @@ class FillService {
       const seen = new Set();
       const out = [];
       for (const c of list || []) {
+        if (c.row + 1 <= hEnd0) continue;
         const raw = c.text !== '' ? c.text : c.original;
         const text = String(raw == null ? '' : raw).trim();
         if (!text) continue;
@@ -970,6 +1006,16 @@ class FillService {
       }
     }
 
+    /* 1.5 用户排除的日期列（点选表头时取消勾选）：不写入、不自动补列 */
+    const excludedDateColumns = online.excludedDateColumns || [];
+    if (excludedDateColumns.length) {
+      const excludedKeys = new Set(excludedDateColumns.map((d) => d.parsed && d.parsed.key).filter(Boolean));
+      if (excludedKeys.size) {
+        const isExcludedKey = (dk) => excludedKeys.has(dk) || excludedKeys.has(String(dk).slice(-5));
+        parsed = { ...parsed, entries: (parsed.entries || []).filter((e) => !isExcludedKey(e.dateKey)) };
+      }
+    }
+
     /* 2. 按指标名 + 别名智能定位在线行（行号变动自动跟随） */
     const onlineLabels = await this._readOnlineLabels(online, scheme);
     const resolvedInfo = resolveSchemeRows(scheme.rows, onlineLabels, { matchMode: scheme.matchMode || 'label' });
@@ -980,13 +1026,14 @@ class FillService {
 
     /* 3. 在线缺少日期列时按方案配置自动补列（写表头由 executeImport 完成） */
     let dateMap = buildDateMap(online.dateColumns);
+    const allDateMap = buildDateMap(online.allDateColumns && online.allDateColumns.length ? online.allDateColumns : online.dateColumns);
     const dateKeys = [...new Set(parsed.entries.map((e) => e.dateKey))].sort();
     const newColumns = [];
     if (scheme.autoAddDateColumn !== false) {
       let nextCol = (online.lastCol || 0) + 2; // 0-based lastCol -> 1-based 新列
-      const existingHeaders = online.dateColumns.map((d) => d.header);
+      const existingHeaders = (online.allDateColumns && online.allDateColumns.length ? online.allDateColumns : online.dateColumns).map((d) => d.header);
       for (const dk of dateKeys) {
-        if (matchDateColumns(dk, dateMap).length === 0) {
+        if (matchDateColumns(dk, dateMap).length === 0 && matchDateColumns(dk, allDateMap).length === 0) {
           const header = formatDateHeaderForNewColumn(dk, existingHeaders);
           const [y, m, d] = dk.split('-').map(Number);
           const col = nextCol++;
@@ -1029,7 +1076,7 @@ class FillService {
       cells.push(c);
     }
 
-    /* 5. 日期映射汇总（含自动补列标记） */
+    /* 5. 日期映射汇总（含自动补列标记与用户排除的日期列） */
     const dateMappings = dateKeys.map((dk) => {
       const matches = matchDateColumns(dk, dateMap);
       return {
@@ -1039,6 +1086,7 @@ class FillService {
         cols: matches.map((m) => ({ col: m.col, letter: colLetter(m.col), header: m.header })),
       };
     });
+
 
     /* 6. 读取当前值并应用写入策略 */
     const currentMap = cells.length ? await this._readCellMap(online.fileId, online.sheet.sheetId, cells, online) : new Map();
@@ -1088,7 +1136,7 @@ class FillService {
         for (const r of rows) {
           const def = effectiveScheme.rows.find((x) => x.row === r);
           if (!def || def.formula) continue;
-          const actual = gridText(g, r - 1, lCol - 1);
+          const actual = gridTextFilled(g, r - 1, lCol - 1);
           if (normalizeLabel(actual) !== normalizeLabel(def.label)) {
             labelWarnings.push(
               actual
@@ -1129,6 +1177,7 @@ class FillService {
         rowCorrectionCount: resolvedInfo.corrections.length,
         styleCount: styleInfo.cellCount,
         styleForceReplace: styleSpec.forceReplace,
+        excludedDateCount: excludedDateColumns.length,
       },
       style: {
         enabled: styleEnabled,

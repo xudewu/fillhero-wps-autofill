@@ -28,6 +28,7 @@
 ## 二、日常使用四步
 
 1. **填表方案**：一个方案对应一张在线表格。粘贴 `https://www.kdocs.cn/l/xxxx` 链接 →「解析并读取」，软件自动通过官方分享接口解析真实 `file_id`，识别日期表头和指标行；勾选要填的行、设置别名/公式与自动化规则、保存即可。不同链接可保存为多个方案。
+   - **解析向导（看清表格再生成方案）**：解析后先展示「表格状态」——空表 / 只有表头 / 已有部分数据 / 已有大量数据、工作表行列数、表头行、指标列、日期列数与日期范围、已填格数、合并单元格数、公式格数；随后可以**点选**识别出的候选表头行（如「第 2 行 · 31 个日期 · 1/1~1/31 · 推荐」）、**表头占用行数**（1~3 行，兼容「日期行 + 星期子表头」这类多行表头）、**指标名称列**（候选列带示例指标名，合并单元格的指标名会自动向下填充）以及**逐个点选日期列**（如把「合计」旁的某个日期列排除，被排除的日期不写入、也不自动补列）。切换表头行 / 指标列 / 表头跨度时基于已读取的快照在本地重算，不会重复联网；「刷新在线结构」才会重新读取表格。
 2. **模板与回填 → 生成模板**：选择开始/结束日期，点「生成 Excel 模板」。模板工作表「填报数据」固定三列：日期 / 指标 / 数值，只需填写「数值」列（浅黄底）；公式自动计算行不会出现在手填模板里。
 3. **填写模板**：日期可以改，软件按模板里的日期匹配在线表头列（支持 `12月23日`、`2026-12-23`、`12/23` 等格式；带年份的表头按完整年月日匹配，只有月日自动补当前年份）。找不到日期列或同日多列歧义会明确阻止写入（除非开启自动补日期列）。
 4. **导入 → 预览 → 写入**：上传本软件模板或**任意 Excel / CSV 数据源**（`.xlsx` / `.csv` / `.tsv`，自动识别长表 / 宽表布局），软件实时读取在线表头和目标格当前值，列出新增 / 覆盖 / 相同 / 空白跳过、公式衍生格与自动补列；覆盖会二次确认；确认后按官方 `sheet.range_data_batch_update` 批量写入（不可用时自动回退 `sheet.update_range_data`），写入后独立回读逐格校验并记入「执行记录」。
@@ -173,7 +174,7 @@ npm run release        # 构建并发布到 GitHub Releases（需要 GH_TOKEN）
 node scripts/publish.js [patch|minor|major]   # 一键提交并推送，触发 GitHub Actions 自动发布
 ```
 
-目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、写入网关 `sheetGateway.js`、模板与回填服务 `templateService.js`、文件夹监听 `folderWatcher.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面：`ui-kit.js` 图标与基础工具、`update-panel.js` 软件更新面板、`app.js` 业务视图）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、强制样式引擎 `styleSpec.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本、`bench-import.js` 导入基准）、`.github/workflows`（CI 与 Release 流水线）。
+目录结构：`src/main`（主进程：存储 `store.js`、官方 CLI 桥接与 OAuth `kdocsCli.js`、表格客户端 `wps.js`、写入网关 `sheetGateway.js`、表格结构解析 `sheetInspector.js`、模板与回填服务 `templateService.js`、文件夹监听 `folderWatcher.js`、更新管理 `updater.js`、加速下载引擎 `fastDownload.js`）、`src/preload`（安全桥接）、`src/renderer`（界面：`ui-kit.js` 图标与基础工具、`update-panel.js` 软件更新面板、`app.js` 业务视图）、`src/shared`（纯函数核心 `core.js`、自动化规则引擎 `rules.js`、写入公式引擎 `writeFormula.js`、强制样式引擎 `styleSpec.js`、预置方案）、`vendor/kdocs-cli`（可选本地开发用官方二进制，git 忽略；首次运行自动下载到用户目录）、`tests`（自动化测试）、`scripts`（图标、官方 CLI 获取、发布脚本、`bench-import.js` 导入基准）、`.github/workflows`（CI 与 Release 流水线）。
 
 ### 导入链路的性能与可靠性设计
 
